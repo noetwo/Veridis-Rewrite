@@ -1,16 +1,26 @@
-# Veridis Rewrite
+# 词汇映射
 
-> 本地累计修复版 `修复32`（基于 3.5）：修复正则卡死、新建存档清空临时规则、Deep Clean 与数据库写回错误、单项恢复定位等问题，详见 [LOCAL_EDITFIX32_README.txt](LOCAL_EDITFIX32_README.txt)；历次修复说明和测试记录在 [docs/local-history/](docs/local-history/)。Luker／千千结超时尚未在真实设备复现，不能据本包宣称已修复。这是本地修改版，未向上游提交。
+> 本项目是 [Veridis Rewrite](https://github.com/The-Veridis-Lion/Veridis-Rewrite) 的修改版，从 2.0 起独立维护。原作者：**The-Veridis-Lion**（原项目 [GitHub](https://github.com/The-Veridis-Lion/Veridis-Rewrite) / [Discord](https://discord.com/channels/1134557553011998840/1488671923776000020)）。本修改版不代表原作者。按原项目许可，仅限非商业使用，详见[许可与版权](#许可与版权)。
 
-Veridis Rewrite 是一个为 SillyTavern 准备的文本净化与 AI 局部改写扩展。你可以用规则直接替换或删除不想保留的词句，也可以让 AI 只改写被规则命中的句子；同时提供预设、范围保护、修改记录、Deep Clean、更新检查和匿名反馈等功能。
+词汇映射是一个为 SillyTavern 准备的文本净化与 AI 局部改写扩展。你可以用规则直接替换或删除不想保留的词句，也可以让 AI 只改写被规则命中的句子；同时提供预设、范围保护、修改记录、Deep Clean、更新检查和匿名反馈等功能。
 
-当前版本：`3.5`
+当前版本：`2.0`
 
 第一次安装后会显示操作导览，主界面和 Deep Clean 的导览之后也可以再次打开。
 
 使用、修改或再发布前，请阅读[许可与版权](#许可与版权)。
 
 ---
+
+## 2.0 版本更新
+
+- **独立维护**：不再跟随原项目更新，版本号从 2.0 重新开始。
+- **包含本地修复16–32**：在原项目 3.5 的基础上，累计修复了正则卡死、新建存档清空临时规则、Deep Clean 与数据库写回错误、单项恢复定位等问题。修复32 的详细说明见 [LOCAL_EDITFIX32_README.txt](LOCAL_EDITFIX32_README.txt)，历次修复说明和测试记录见 [docs/local-history/](docs/local-history/)。
+- **已知限制**：Luker／千千结超时尚未在真实设备上复现，不能据此宣称已修复。
+
+---
+
+> 以下 3.5 及更早的更新记录来自原项目 Veridis Rewrite。
 
 ## 3.5 版本更新
 

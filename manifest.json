@@ -1,10 +1,10 @@
 {
-    "display_name": "词汇映射（本地修复32）",
+    "display_name": "词汇映射",
     "loading_order": 110,
     "js": "index.js",
     "css": "style.css",
     "author": "Veridis",
-    "version": "3.5",
+    "version": "2.0",
     "description": "在关键词净化基础上增加可选 OpenAI 兼容局部改写。",
-    "update_note": "修复32：修复正则卡死、新建存档清空临时规则、Deep Clean 与数据库写回错误、单项恢复定位等问题；累计保留修复31功能。"
+    "update_note": "2.0：独立维护的第一个版本。基于原项目 Veridis Rewrite 3.5，包含本地修复16–32 的全部改动。"
 }
