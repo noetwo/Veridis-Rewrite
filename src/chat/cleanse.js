@@ -9,7 +9,7 @@ import { isAssistantMessage } from '../diff/tracking.js';
 import { refreshDiffViewer } from '../diff/state.js';
 import { ensureMessageDiffButton, injectDiffButtons } from '../diff/view.js';
 import { getMessageDomNode } from '../dom/message.js';
-import { commitCurrentMessageText, getMessageDiffBranchKey } from './messageBranch.js';
+import { clearMessageDisplayText, commitCurrentMessageText, getMessageDiffBranchKey, syncCurrentSwipeExtra } from './messageBranch.js';
 import { getMessageDiffMeta, isMessageDiffReverted, migrateChatDiffMetadata, writeMessageDiffProgram } from '../diff/messageMeta.js';
 import { maintainDiffRetention } from '../diff/retention.js';
 import { markHostChatDirtyFromIndex } from '../integrations/tauriTavern.js';
@@ -123,6 +123,8 @@ export function cleanseMessageDataAtIndex(index, options = {}) {
         if (!textCommit.ok) return false;
         changed = textCommit.changed;
         if (textCommit.changed) {
+            clearMessageDisplayText(msg);
+            syncCurrentSwipeExtra(msg);
             changedTargets++;
             activeTextChanged = true;
             if (textCommit.swipeIndex >= 0 && currentSwipeText !== cleanedText) {

@@ -1,4 +1,4 @@
-import { buildSimpleWildcardPattern, compileRegexTarget } from '../rules/regex.js';
+import { advanceRegexLastIndex, buildSimpleWildcardPattern, compileRegexTarget } from '../rules/regex.js';
 
 const maxCandidateCount = 10;
 
@@ -73,7 +73,7 @@ function regexOverlapsSelectedOldRange(regex, change = {}) {
                 regex.lastIndex = 0;
                 return true;
             }
-            if (match[0].length === 0) regex.lastIndex++;
+            if (match[0].length === 0) advanceRegexLastIndex(regex, selected.source);
         }
     } catch (_err) {
         // Invalid or otherwise unsafe candidates are simply not local evidence.

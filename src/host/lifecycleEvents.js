@@ -21,21 +21,33 @@ import { handleStreamingToken, injectDiffButtonsStreamingSafe, resetStreamingPro
 import { initDomObserver, initPersonaProtectionObserver } from '../dom/observer.js';
 import { clearPendingShujukuRewrite, markLatestMessageShujukuRewritePending } from '../shujuku/realtime.js';
 
+const boundLifecycleSources = new WeakSet();
+let personaProtectionInitialized = false;
+let domObserverInitialized = false;
+
 export function initRealtimeInterceptor() {
     generationLifecycle.configure({
         getCurrentChatId: getCurrentChatIdentity,
         getCurrentChat: () => getAppContext().chat,
         onLog: (stage, details) => recordAiRewriteRuntimeDebug(stage, details),
     });
-    initPersonaProtectionObserver();
-    initDomObserver({
-        injectDiffButtons: injectDiffButtonsStreamingSafe,
-    });
+    if (!personaProtectionInitialized) {
+        initPersonaProtectionObserver();
+        personaProtectionInitialized = true;
+    }
+    if (!domObserverInitialized) {
+        initDomObserver({
+            injectDiffButtons: injectDiffButtonsStreamingSafe,
+        });
+        domObserverInitialized = true;
+    }
 }
 
 
 export function bindHostLifecycleEvents() {
     const { eventSource, event_types } = getAppContext();
+    if (boundLifecycleSources.has(eventSource)) return;
+    boundLifecycleSources.add(eventSource);
     let messageReceivedHasMvuPriority = false;
     let currentCharacter = getCurrentCharacterContext();
     const updateMessageReceivedOrder = () => {
@@ -330,6 +342,7 @@ export function bindHostLifecycleEvents() {
                 updateMessageReceivedOrder();
             }
             generationLifecycle.cancelActive('chat-changed');
+            streamingRuntimeState.isStreamingGeneration = false;
             resetAiRewriteRuntimeState('chat-changed');
             clearPendingShujukuRewrite();
             resetDiffRuntimeState();

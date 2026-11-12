@@ -698,7 +698,7 @@ function quoteIdentifier(value) {
 }
 
 function query(db, sql) {
-    const results = db.exec(sql);
+    const results = db.exec(sql, undefined, { useBigInt: true });
     return results.length > 0 ? results[0] : { columns: [], values: [] };
 }
 
@@ -747,11 +747,23 @@ function createInsertPlan(sheet, schema, comments) {
     return mappings;
 }
 
-function sqlLiteral(value, columnName) {
+function sqlLiteral(value, columnName, declaredType = '') {
     if (value === null || value === undefined) return 'NULL';
     let text = String(value);
     if (columnName.toLowerCase() === 'code_index') text = text.trim().normalize('NFKC').toUpperCase();
-    if (/^-?\d+(\.\d+)?$/.test(text)) return text;
+    const type = declaredType.toUpperCase();
+    const integerAffinity = type.includes('INT');
+    const textAffinity = !integerAffinity && /CHAR|CLOB|TEXT/.test(type);
+    if (!textAffinity && /^-?\d+(\.\d+)?$/.test(text)) {
+        let roundTripped = String(Number(text));
+        if ((integerAffinity || !/REAL|FLOA|DOUB/.test(type)) && /^-?\d+$/.test(text)) {
+            const integer = BigInt(text);
+            if (integer >= -9223372036854775808n && integer <= 9223372036854775807n) {
+                roundTripped = String(integer);
+            }
+        }
+        if (roundTripped === text) return text;
+    }
     return `'${text.replace(/'/g, "''")}'`;
 }
 
@@ -777,7 +789,7 @@ function hydrateState(SQL, state) {
             const insertPlan = createInsertPlan(sheet, schema, comments);
             for (const row of sheet.content.slice(1)) {
                 const columns = insertPlan.map(({ column }) => quoteIdentifier(column.name)).join(', ');
-                const values = insertPlan.map(({ column, sourceIndex }) => sqlLiteral(row[sourceIndex], column.name)).join(', ');
+                const values = insertPlan.map(({ column, sourceIndex }) => sqlLiteral(row[sourceIndex], column.name, column.declaredType)).join(', ');
                 db.run(`INSERT INTO ${quoteIdentifier(tableName)} (${columns}) VALUES (${values});`);
             }
             db.run(
@@ -920,9 +932,17 @@ function splitSqlStatements(sql) {
                 if (input[index + 1] === stringChar) current += input[++index];
                 else inString = false;
             }
-        } else if (char === "'" || char === '"') {
+        } else if (char === '-' && input[index + 1] === '-') {
+            while (index + 1 < input.length && input[index + 1] !== '\n' && input[index + 1] !== '\r') index += 1;
+            current += ' ';
+        } else if (char === '/' && input[index + 1] === '*') {
+            const end = input.indexOf('*/', index + 2);
+            if (end < 0) throw new Error('Deep Clean SQL has an unterminated comment');
+            index = end + 1;
+            current += ' ';
+        } else if (char === "'" || char === '"' || char === '`' || char === '[') {
             inString = true;
-            stringChar = char;
+            stringChar = char === '[' ? ']' : char;
             current += char;
         } else if (char === ';') {
             if (current.trim()) statements.push(normalizeStatementValues(normalizeSqlStructure(current.trim())));
@@ -1278,11 +1298,12 @@ function isSqlFunctionCall(sql, token) {
     return /^\s*\(/.test(sql.slice(token.end));
 }
 
-function collectMutationColumnReplacements(sql, tokens, aliases, ambiguous) {
+function collectMutationColumnReplacements(sql, tokens, aliases, ambiguous, tableReferences) {
     const replacements = [];
     const handled = new Set();
+    const tableIdentifiers = new Set(tableReferences.map((token) => token.start));
     const add = (token) => {
-        if (!token) return;
+        if (!token || tableIdentifiers.has(token.start)) return;
         const key = decodeSqlIdentifier(token.value).toLowerCase();
         if (ambiguous.has(key)) throw new Error(`Deep Clean SQL references an ambiguous column alias: ${token.value}`);
         const target = aliases.get(key);
@@ -1334,6 +1355,8 @@ function collectMutationColumnReplacements(sql, tokens, aliases, ambiguous) {
         const previous = tokens[index - 1];
         if (previous && previous.depth === token.depth && isSqlKeyword(previous, 'AS')) return;
         if (previous && previous.depth === token.depth && /^\s*\.\s*$/.test(sql.slice(previous.end, token.start))) return;
+        const next = tokens[index + 1];
+        if (next && next.depth === token.depth && /^\s*\.\s*$/.test(sql.slice(token.end, next.start))) return;
         add(token);
     });
     return replacements;
@@ -1351,10 +1374,11 @@ function rebindMutationColumns(statements, columnAliases, targetPhysicalName, am
         const target = mutationTarget(statement, tokens);
         if (!target || decodeSqlIdentifier(target.value).toLowerCase() !== tableKey) return statement;
         if (tokens.some((token) => isSqlKeyword(token, 'SELECT'))) return statement;
-        if (mutationTableReferences(statement, tokens, target).length > 1) {
+        const tableReferences = mutationTableReferences(statement, tokens, target);
+        if (tableReferences.length > 1) {
             throw new Error('Deep Clean sql_sheet_batch column rebinding cannot prove cross-table column ownership');
         }
-        const replacements = collectMutationColumnReplacements(statement, tokens, aliases, ambiguous)
+        const replacements = collectMutationColumnReplacements(statement, tokens, aliases, ambiguous, tableReferences)
             .sort((left, right) => right.token.start - left.token.start);
         return replacements.reduce((result, { token, value }) => (
             `${result.slice(0, token.start)}${formatSqlIdentifier(value, token.quote)}${result.slice(token.end)}`

@@ -32,6 +32,9 @@ function normalizeAiApiPresetEntry(value) {
         baseUrl: String(value.baseUrl || '').trim(),
         apiKey: String(value.apiKey || ''),
         model: String(value.model || '').trim(),
+        excludedParameters: String(value.excludedParameters || ''),
+        additionalParameters: String(value.additionalParameters || ''),
+        streamingEnabled: value.streamingEnabled === true,
         modelOptions: Array.isArray(value.modelOptions)
             ? [...new Set(value.modelOptions.map((model) => String(model || '').trim()).filter(Boolean))]
             : [],
@@ -59,6 +62,9 @@ function normalizeAiRewriteSettings(settings) {
         next.enabledDefaultApplied = true;
     }
     next.enabled = next.enabled === true;
+    next.excludedParameters = String(next.excludedParameters || '');
+    next.additionalParameters = String(next.additionalParameters || '');
+    next.streamingEnabled = next.streamingEnabled === true;
     next.autoTriggerEnabled = next.autoTriggerEnabled === true;
     next.enabledDefaultApplied = next.enabledDefaultApplied === true;
     delete next.streamingRoughPreview;
@@ -111,17 +117,25 @@ function hasConfiguredAiRewrite(settings) {
 function isSettingsEffectivelyEmpty(settings) {
     if (!settings || typeof settings !== 'object') return true;
     const hasRules = Array.isArray(settings.rules) && settings.rules.length > 0;
+    const hasBannedWords = Array.isArray(settings.bannedWords) && settings.bannedWords.length > 0;
     const hasPresets = settings.presets && typeof settings.presets === 'object' && Object.keys(settings.presets).length > 0;
-    return !hasRules && !hasPresets && !settings.activePreset && !hasConfiguredAiRewrite(settings);
+    return !hasRules && !hasBannedWords && !hasPresets && !settings.activePreset && !hasConfiguredAiRewrite(settings);
 }
 
 export function maybeImportModifiedSettingsIntoSharedNamespace() {
     const sharedSettings = extension_settings[extensionName];
     const modifiedSettings = extension_settings[modifiedExtensionName];
-    if (!sharedSettings || !modifiedSettings || sharedSettings === modifiedSettings) return false;
-    if (!isSettingsEffectivelyEmpty(sharedSettings) || isSettingsEffectivelyEmpty(modifiedSettings)) return false;
+    if (!sharedSettings || sharedSettings.modifiedSettingsImportDecisionMade === true) return false;
+    if (!isSettingsEffectivelyEmpty(sharedSettings)) {
+        sharedSettings.modifiedSettingsImportDecisionMade = true;
+        return false;
+    }
+    if (!modifiedSettings || sharedSettings === modifiedSettings || isSettingsEffectivelyEmpty(modifiedSettings)) return false;
 
-    extension_settings[extensionName] = clonePlain(modifiedSettings);
+    extension_settings[extensionName] = {
+        ...clonePlain(modifiedSettings),
+        modifiedSettingsImportDecisionMade: true,
+    };
     modifiedSettingsImportedThisBoot = true;
     logger.info('[屏蔽词净化助手 AI 改写版] 已将旧改版设置导入共享设置命名空间');
     return true;
@@ -135,6 +149,7 @@ export function maybeCopyLegacySettings() {
 
     [
         'rules',
+        'bannedWords',
         'presets',
         'activePreset',
         'defaultPreset',
@@ -200,6 +215,7 @@ export function ensureSettingsShape() {
     if (settings.guidedTourSeen === undefined) settings.guidedTourSeen = { main: true, deepClean: true };
     normalizeAiRewriteSettings(settings);
     if (settings.legacySettingsCopied === undefined) settings.legacySettingsCopied = false;
+    if (settings.modifiedSettingsImportDecisionMade === undefined) settings.modifiedSettingsImportDecisionMade = false;
     cleanupInvalidPresetBindings();
 }
 

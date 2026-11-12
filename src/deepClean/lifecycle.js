@@ -22,6 +22,7 @@ import {
 
 const reviewBatchCharacterLimit = 90_000;
 const programDirectBatchCharacterLimit = 100_000;
+let initialSelectionRequestId = 0;
 
 function assertLateV1FitsOneApplyBatch(input, contentItems, affectedItemIndexes) {
     const characterLimit = input.processingMode === 'program' && input.programApplyPolicy === 'direct'
@@ -107,24 +108,37 @@ function selectedResourceKeys(inventory, quickSelection, specifiedCharacterKeys)
 }
 
 export async function startDeepCleanRun() {
+    const requestId = ++initialSelectionRequestId;
     deepCleanRuntimeState.deepCleanPhase = 'initial-selection';
     deepCleanRuntimeState.deepCleanSelection = null;
-    const inventory = await loadDeepCleanResourceInventory();
-    const settings = getAppContext().extension_settings?.[extensionName] ?? {};
-    const presetNames = Object.keys(settings.presets ?? {});
-    const activePreset = String(settings.activePreset || '');
-    deepCleanRuntimeState.deepCleanSelection = {
-        inventory,
-        quickSelection: '',
-        specifiedCharacterKeys: [],
-        presetName: presetNames.includes(activePreset) ? activePreset : (presetNames[0] || ''),
-        processingMode: 'program',
-        programApplyPolicy: 'direct',
-        messageAiScope: 'body',
-        ...selectedResourceKeys(inventory, '', []),
-    };
-    logger.info('[Deep Clean] initial-selection');
-    return deepCleanRuntimeState.deepCleanSelection;
+    try {
+        const inventory = await loadDeepCleanResourceInventory();
+        if (requestId !== initialSelectionRequestId
+            || deepCleanRuntimeState.deepCleanPhase !== 'initial-selection'
+            || deepCleanRuntimeState.deepCleanSelection !== null) return null;
+        const settings = getAppContext().extension_settings?.[extensionName] ?? {};
+        const presetNames = Object.keys(settings.presets ?? {});
+        const activePreset = String(settings.activePreset || '');
+        deepCleanRuntimeState.deepCleanSelection = {
+            inventory,
+            quickSelection: '',
+            specifiedCharacterKeys: [],
+            presetName: presetNames.includes(activePreset) ? activePreset : (presetNames[0] || ''),
+            processingMode: 'program',
+            programApplyPolicy: 'direct',
+            messageAiScope: 'body',
+            ...selectedResourceKeys(inventory, '', []),
+        };
+        logger.info('[Deep Clean] initial-selection');
+        return deepCleanRuntimeState.deepCleanSelection;
+    } catch (error) {
+        if (requestId === initialSelectionRequestId
+            && deepCleanRuntimeState.deepCleanPhase === 'initial-selection'
+            && deepCleanRuntimeState.deepCleanSelection === null) {
+            deepCleanRuntimeState.deepCleanPhase = 'error';
+        }
+        throw error;
+    }
 }
 
 export function getDeepCleanInitialSelection() {
@@ -236,6 +250,9 @@ function frozenRunInput(selection, settings) {
             baseUrl: String(globalAiSettings.baseUrl || '').trim(),
             apiKey: String(globalAiSettings.apiKey || ''),
             model: String(globalAiSettings.model || '').trim(),
+            excludedParameters: String(globalAiSettings.excludedParameters || ''),
+            additionalParameters: String(globalAiSettings.additionalParameters || ''),
+            streamingEnabled: globalAiSettings.streamingEnabled === true,
         },
         characterKeys: [...selection.characterKeys],
         chatKeys: [...selection.chatKeys],
@@ -428,8 +445,8 @@ function markDeepCleanStopped(lifecycle) {
     lifecycle.diagnosticStartedAt = null;
     if (deepCleanRuntimeState.deepCleanSelection === lifecycle) {
         deepCleanRuntimeState.deepCleanSelection = null;
+        deepCleanRuntimeState.deepCleanPhase = 'stopped';
     }
-    deepCleanRuntimeState.deepCleanPhase = 'stopped';
 }
 
 function startDeepCleanLookahead(lifecycle, onProgress) {

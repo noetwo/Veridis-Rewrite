@@ -499,7 +499,7 @@ async function reconstructLateV1(chat, options = {}) {
     const guide = resolveGuide(chat, options.chatId, evidence.isolationKey, options.context);
     const allowedKeys = new Set(sortedGuideKeys(guide));
     const state = {};
-    const found = new Set();
+    const latestCheckpoints = new Map();
     const pendingDeltas = [];
     for (let index = evidence.refs.length - 1; index >= 0; index -= 1) {
         const ref = evidence.refs[index];
@@ -509,9 +509,10 @@ async function reconstructLateV1(chat, options = {}) {
         }
         Object.entries(ref.slot.independentData).forEach(([sheetKey, sheet]) => {
             if (!sheetKey.startsWith('sheet_') || !isRecord(sheet)) return;
-            if (!isSheetAllowed(sheetKey, sheet, guide, allowedKeys) || found.has(sheetKey)) return;
+            if (!isSheetAllowed(sheetKey, sheet, guide, allowedKeys)) return;
+            if (latestCheckpoints.has(sheetKey)) return;
             state[sheetKey] = cloneJson(sheet);
-            found.add(sheetKey);
+            latestCheckpoints.set(sheetKey, ref.messageIndex);
         });
     }
     pendingDeltas.reverse();
@@ -521,6 +522,7 @@ async function reconstructLateV1(chat, options = {}) {
             if (!state[sheetKey]) {
                 throw new Error(`Deep Clean Shujuku V1 delta has no exact Sheet checkpoint: ${sheetKey}/message ${ref.messageIndex}`);
             }
+            if (ref.messageIndex <= latestCheckpoints.get(sheetKey)) return;
             state[sheetKey] = applyDelta(state[sheetKey], delta, sheetKey);
         });
     });

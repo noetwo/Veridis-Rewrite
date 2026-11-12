@@ -7,8 +7,8 @@
 
 import { splitTextRangeIntoSentences as splitEditableRangeIntoSentences } from '../text/sentences.js';
 import { logger } from '../log.js';
-import { buildSimpleTargetPattern, buildTargetLiteralPattern, pickReplacement, resolveProcessorReplacement } from '../rules/engine.js';
-import { compileRegexTarget } from '../rules/regex.js';
+import { buildSimpleTargetPattern, buildTargetLiteralPattern, resolveProcessorReplacement } from '../rules/engine.js';
+import { advanceRegexLastIndex, compileRegexTarget } from '../rules/regex.js';
 import { collectMvuStatusPlaceholderRanges, normalizeOptionalXmlTagNameInput } from '../scope/model.js';
 import { getZhVariantCompatOptions, isZhDictionaryReady } from '../zh/dictionary.js';
 import { collectXmlCommentRanges, maskXmlCommentRanges } from './commentProtection.js';
@@ -252,11 +252,11 @@ export function collectAiMatches(text, settings, aiSettings, options = {}) {
                 const end = start + matchedText.length;
                 if (start >= segment.end) break;
                 if (end > segment.end) {
-                    if (matchedText.length === 0) matcher.regex.lastIndex += 1;
+                    if (matchedText.length === 0) advanceRegexLastIndex(matcher.regex, source);
                     continue;
                 }
                 if (!matchedText || end <= start) {
-                    matcher.regex.lastIndex += 1;
+                    advanceRegexLastIndex(matcher.regex, source);
                     continue;
                 }
                 if (isAllowedByScope(start, end)
@@ -293,7 +293,7 @@ function getAiProgramFallbackReplacement(match, sourceText = '') {
         return resolveProcessorReplacement({ kind: 'regex', replacements }, String(match.matchedText || ''), args);
     }
 
-    return String(pickReplacement(replacements) ?? '');
+    return resolveProcessorReplacement({ kind: 'simple', replacements }, String(match.matchedText || ''));
 }
 
 export function getOccurrenceProgramFallbackText(occurrence, sourceText) {

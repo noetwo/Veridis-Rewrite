@@ -1,5 +1,6 @@
 import * as extensionsModule from "../../../extensions.js";
 import * as scriptModule from "../../../../script.js";
+import * as hostLibraries from "../../../../lib.js";
 import { saveSettingsDebounced, eventSource, event_types, chat } from "../../../../script.js";
 import { user_avatar } from "../../../personas.js";
 import { world_info, worldInfoCache } from "../../../world-info.js";
@@ -11,6 +12,7 @@ import { markRulesDataDirty } from './src/rules/state.js';
 import { logger } from './src/log.js';
 import { bindEvents } from './src/events.js';
 import { initRealtimeInterceptor } from './src/host/lifecycleEvents.js';
+import { createRetryableBoot } from './src/host/boot.js';
 import { setupUI } from './src/ui/shell.js';
 import { updateToolbarUI } from './src/presets/view.js';
 import { applyCharacterPresetBinding } from './src/presets/application.js';
@@ -33,7 +35,6 @@ import { bindUpdateStatusEvents, initializeUpdateStatus } from './src/update/sta
 
 const { extension_settings, getContext: getSillyTavernContext } = extensionsModule;
 const { externalId: veridisExternalId, folderName: veridisExtensionFolderName, templateDirectory } = resolveExtensionIdentity(import.meta.url);
-let isBooted = false;
 let veridisCommit = '';
 
 function getCoarsePlatform() {
@@ -51,9 +52,12 @@ async function captureVeridisCommit() {
     const getRequestHeaders = context?.getRequestHeaders;
     if (typeof getRequestHeaders !== 'function') return null;
 
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
     try {
         const response = await fetch('/api/extensions/version', {
             method: 'POST',
+            signal: controller.signal,
             headers: getRequestHeaders(),
             body: JSON.stringify({
                 extensionName: veridisExtensionFolderName,
@@ -69,12 +73,20 @@ async function captureVeridisCommit() {
     } catch {
         // Feedback reports an unavailable commit without affecting the running extension.
         return null;
+    } finally {
+        clearTimeout(timeout);
     }
 }
 
 const readHostExtensionManifest = (externalId) => readExtensionManifest(externalId, extensionsModule.getExtensionManifest);
 
 initAppContext({
+    createEventSourceStream: async () => {
+        const { default: EventSourceStream } = await import('../../../sse-stream.js');
+        return new EventSourceStream();
+    },
+    parseYaml: typeof hostLibraries.yaml?.parse === 'function'
+        ? text => hostLibraries.yaml.parse(text, { maxAliasCount: 50 }) : null,
     extension_settings,
     saveSettingsDebounced,
     eventSource,
@@ -128,7 +140,6 @@ initAppContext({
 });
 
 jQuery(() => {
-    if (isBooted) return;
     extension_settings[extensionName] = extension_settings[extensionName] || createDefaultSettings();
 
     maybeImportModifiedSettingsIntoSharedNamespace();
@@ -136,9 +147,7 @@ jQuery(() => {
     migrateOldData();
     ensureSettingsShape();
 
-    const boot = async () => {
-        if (isBooted) return;
-        isBooted = true;
+    const boot = createRetryableBoot(async () => {
         await waitForTauriTavernReady();
         logger.info('[屏蔽词净化助手] 启动初始化开始...');
         if (isTauriTavernHost()) logger.info('[屏蔽词净化助手] 已启用 TauriTavern 兼容层');
@@ -152,21 +161,25 @@ jQuery(() => {
             saveSettingsDebounced();
         }
         bindEvents();
-        bindUpdateStatusEvents();
+        bindUpdateStatusEvents(async () => {
+            const versionInfo = await captureVeridisCommit();
+            await initializeUpdateStatus({
+                versionInfo,
+                isGlobal: extensionsModule.extensionTypes[veridisExternalId] === 'global',
+            });
+        });
         syncComposerButtonScript(extension_settings[extensionName].showComposerAiRewriteButton);
         initRealtimeInterceptor();
         updateToolbarUI();
         applyCharacterPresetBinding(true);
         performGlobalChatMaintenance();
         logger.info('[屏蔽词净化助手] 启动初始化完成');
-        void (async () => {
-            const versionInfo = await captureVeridisCommit();
-            await initializeUpdateStatus({
-                versionInfo,
-                isGlobal: extensionsModule.extensionTypes[veridisExternalId] === 'global',
-            });
-        })();
-    };
+        // The host already checks extension updates. Do not occupy another same-origin
+        // connection with a potentially slow Git lookup while chat/memory is loading.
+    }, (error) => {
+        logger.error('[屏蔽词净化助手] 启动初始化失败', error);
+        globalThis.toastr?.error?.('词汇映射初始化失败，请刷新页面重试。');
+    });
 
     if (typeof eventSource !== 'undefined' && event_types.APP_READY) {
         eventSource.on(event_types.APP_READY, () => {

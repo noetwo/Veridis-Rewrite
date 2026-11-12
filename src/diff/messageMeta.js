@@ -1,5 +1,8 @@
 /** Owns each branch's replaceable stage record and text-free revert protection after eviction. */
-import { getMessageDiffBranchKey } from '../chat/messageBranch.js';
+import { getMessageDiffBranchKey, commitCurrentMessageText, clearMessageDisplayText, syncCurrentSwipeExtra } from '../chat/messageBranch.js';
+import { getVariableUpdateTail } from '../text/variableUpdates.js';
+import { collectScopeRanges } from '../rules/scopeTags.js';
+import { getAppContext } from '../host/appContext.js';
 import { extensionName } from '../settings/defaults.js';
 
 const branchMetaKey = '__blai_diff_branch_meta';
@@ -167,4 +170,67 @@ export function migrateChatDiffMetadata(chat, chatMetadata) {
         changed = true;
     }
     return changed;
+}
+
+// Alternating parts of `text`: those the scope mode lets Veridis edit (managed) and those it never touches.
+// Each part records the scope tag it belongs to, or '' between tags, so texts are aligned by tag identity.
+function splitByScope(text, settings) {
+    const cleanseInside = settings?.scopeTagMode === 'cleanse-inside';
+    const parts = [];
+    let cursor = 0;
+    for (const range of collectScopeRanges(text, settings)) {
+        const [innerStart, innerEnd] = cleanseInside ? [range.bodyStart, range.bodyEnd] : [range.start, range.end];
+        parts.push({ managed: !cleanseInside, tag: '', text: text.slice(cursor, innerStart) });
+        parts.push({ managed: cleanseInside, tag: range.startTag, text: text.slice(innerStart, innerEnd) });
+        cursor = innerEnd;
+    }
+    parts.push({ managed: !cleanseInside, tag: '', text: text.slice(cursor) });
+    return parts;
+}
+
+/**
+ * The current branch text after replacing its recorded stage `fromText` with `toText`, or null when that is unsafe.
+ * Only the scope Veridis edits must still show `fromText`; text outside it, and variable data appended after it,
+ * belong to the host or other extensions and are kept as they are now.
+ */
+export function rebuildFromRecordedStage(currentText, fromText, toText) {
+    const tail = getVariableUpdateTail(currentText, fromText);
+    if (tail !== null) return toText + tail;
+    const settings = getAppContext().extension_settings?.[extensionName] || {};
+    const [current, from, to] = [currentText, fromText, toText].map((text) => splitByScope(String(text ?? ''), settings));
+    if (current.length !== from.length || to.length !== from.length || !from.some((part) => part.managed)) return null;
+    // Splice only between identical tag sequences; reordered or renamed sections must not swap their originals.
+    if (from.some((part, index) => current[index].tag !== part.tag || to[index].tag !== part.tag)) return null;
+    // The record itself must show that nothing outside the scope was edited; otherwise the scope cannot be trusted.
+    const matches = from.every((part, index) => (part.managed ? current : to)[index].text === part.text);
+    return matches ? from.map((part, index) => (part.managed ? to : current)[index].text).join('') : null;
+}
+
+function switchMessageDiffStage(msg, reverted) {
+    const branchKey = getMessageDiffBranchKey(msg);
+    const meta = getMessageDiffMeta(msg, branchKey);
+    if (!meta || isMessageDiffReverted(msg) !== !reverted) return false;
+    const [from, to] = reverted ? [meta.programMes, meta.originalMes] : [meta.originalMes, meta.programMes];
+    const next = rebuildFromRecordedStage(msg.mes, from, to);
+    if (next === null || !commitCurrentMessageText(msg, next, branchKey).ok) return false;
+    clearMessageDisplayText(msg);
+    syncCurrentSwipeExtra(msg);
+    setMessageDiffReverted(msg, reverted, branchKey);
+    return true;
+}
+
+/** Revert to Original only while the current branch still shows its recorded result inside the edited scope. */
+export function revertMessageDiffResult(msg) {
+    return switchMessageDiffStage(msg, true);
+}
+
+/** Restore the retained result only while the current branch still shows its original inside the edited scope. */
+export function restoreMessageDiffResult(msg) {
+    return switchMessageDiffStage(msg, false);
+}
+
+/** Whether the current text still shows the recorded stage inside the scope Veridis edits. */
+export function isMessageShowingDiffStage(msg, stageText) {
+    return typeof msg?.mes === 'string' && typeof stageText === 'string'
+        && rebuildFromRecordedStage(msg.mes, stageText, stageText) !== null;
 }

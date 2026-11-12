@@ -6,17 +6,19 @@ import { renderDeepCleanAiRequest } from './aiPlanning.js';
 const deepCleanAiRequestTimeoutMs = 300_000;
 
 async function callDeepCleanGenerateRaw(requestConfig) {
+    const controller = new AbortController();
     let timeoutId;
     const timeoutPromise = new Promise((_, reject) => {
         timeoutId = setTimeout(() => reject(new Error('Deep Clean AI request timed out')), deepCleanAiRequestTimeoutMs);
     });
     try {
         return await Promise.race([
-            callTavernHelperGenerateRaw(requestConfig),
+            callTavernHelperGenerateRaw(requestConfig, controller.signal),
             timeoutPromise,
         ]);
     } finally {
         clearTimeout(timeoutId);
+        controller.abort();
     }
 }
 
@@ -28,6 +30,9 @@ function getFrozenAiSettings(run) {
         baseUrl: String(run.input?.aiConnection?.baseUrl || '').trim(),
         apiKey: String(run.input?.aiConnection?.apiKey || ''),
         model: String(run.input?.aiConnection?.model || '').trim(),
+        excludedParameters: String(run.input?.aiConnection?.excludedParameters || ''),
+        additionalParameters: String(run.input?.aiConnection?.additionalParameters || ''),
+        streamingEnabled: run.input?.aiConnection?.streamingEnabled === true,
     };
 }
 
@@ -63,6 +68,15 @@ function applyAcceptedItemRewrites(effectiveSource, requestItem, accepted) {
         }
         return { ...range, rewritten: accepted.get(rewriteItem.id) };
     }).sort((left, right) => right.start - left.start);
+
+    for (let index = 1; index < replacements.length; index++) {
+        const previous = replacements[index - 1];
+        const current = replacements[index];
+        if (current.end > previous.start
+            || (current.start === previous.start && current.end === previous.end)) {
+            return null;
+        }
+    }
 
     let candidate = effectiveSource;
     for (const replacement of replacements) {
@@ -174,6 +188,10 @@ export async function executeDeepCleanAiRequests(run, { onProgress, shouldStop }
                         ?.find((entry) => entry?.itemIndex === requestItem.itemIndex)
                         ?.programCandidate ?? originalSource);
                     const aiCandidate = applyAcceptedItemRewrites(programSource, requestItem, accepted);
+                    if (aiCandidate === null) {
+                        failedItemIndexes.add(requestItem.itemIndex);
+                        continue;
+                    }
                     if (aiCandidate !== programSource) {
                         aiProposedResults.push({ itemIndex: requestItem.itemIndex, aiCandidate });
                     }

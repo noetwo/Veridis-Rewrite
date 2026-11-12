@@ -8,7 +8,9 @@ import { logger } from '../log.js';
 import { normalizeOptionalXmlTagNameInput, parseScopeTagInput } from '../scope/model.js';
 import { showToast } from '../ui/notifications.js';
 import { injectDiffButtons } from '../diff/view.js';
+import { parseAiRequestOptions } from './requestOptions.js';
 let aiApiCheckSequence = 0;
+let aiResponsiveLayoutBinding = null;
 
 export function bindAiSettingsEvents() {
     const { extension_settings, saveSettingsDebounced } = getAppContext();
@@ -116,6 +118,9 @@ export function bindAiSettingsEvents() {
         baseUrl: String(value.baseUrl || '').trim(),
         apiKey: String(value.apiKey || ''),
         model: String(value.model || '').trim(),
+        excludedParameters: String(value.excludedParameters || ''),
+        additionalParameters: String(value.additionalParameters || ''),
+        streamingEnabled: value.streamingEnabled === true,
         modelOptions: normalizeAiModelOptions(value.modelOptions),
         ...normalizeAiSamplingSettings(value),
         xmlScopeTag: normalizeOptionalXmlTagNameInput(value.xmlScopeTag, defaultAiRewriteSettings.xmlScopeTag),
@@ -220,10 +225,11 @@ export function bindAiSettingsEvents() {
         try {
             const modelIds = normalizeAiModelOptions(await tavernHelper.getModelList({ apiurl, key }));
             if (requestId !== aiApiCheckSequence) return false;
-            aiSettings.modelOptions = modelIds;
+            const currentAiSettings = ensureAiRewriteSettings();
+            currentAiSettings.modelOptions = modelIds;
             saveSettingsDebounced();
             syncAiRewriteSettingsUI();
-            const selectedModel = String(aiSettings.model || '').trim();
+            const selectedModel = String(currentAiSettings.model || '').trim();
             const hasSelectedModel = !selectedModel || modelIds.includes(selectedModel);
             const title = hasSelectedModel
                 ? `已拉取 ${modelIds.length} 个模型。`
@@ -246,11 +252,18 @@ export function bindAiSettingsEvents() {
         };
         $('#blai-ai-enabled').prop('checked', aiSettings.enabled === true);
         $('#blai-ai-auto-trigger-enabled').prop('checked', aiSettings.autoTriggerEnabled === true);
+        $('#blai-ai-streaming-enabled').prop('checked', aiSettings.streamingEnabled === true);
         $('#blai-ai-protect-comments').prop('checked', aiSettings.protectXmlComments === true);
         const xmlScopeTag = normalizeOptionalXmlTagNameInput(aiSettings.xmlScopeTag, defaultAiRewriteSettings.xmlScopeTag);
         setValueIfNotFocused('#blai-ai-base-url', aiSettings.baseUrl || '');
         setValueIfNotFocused('#blai-ai-xml-scope', xmlScopeTag ? `<${xmlScopeTag}>` : '');
         setValueIfNotFocused('#blai-ai-api-key', aiSettings.apiKey || '');
+        setValueIfNotFocused('#blai-ai-excluded-parameters', aiSettings.excludedParameters || '');
+        setValueIfNotFocused('#blai-ai-additional-parameters', aiSettings.additionalParameters || '');
+        let optionsError = '';
+        try { parseAiRequestOptions(aiSettings); } catch (error) { optionsError = error.message; }
+        $('#blai-ai-additional-parameters').attr('aria-invalid', String(Boolean(optionsError)));
+        $('#blai-ai-request-options-error').text(optionsError).prop('hidden', !optionsError);
         syncAiApiPresetSelect(aiSettings);
         syncAiModelControl(aiSettings);
         setValueIfNotFocused('#blai-ai-temperature', aiSettings.temperature);
@@ -325,7 +338,11 @@ export function bindAiSettingsEvents() {
     syncAiRewriteSettingsUI();
     resetAiApiCheckState();
     syncAiResponsiveLayout();
+    if (aiResponsiveLayoutBinding) {
+        aiResponsiveLayoutBinding.media.removeEventListener('change', aiResponsiveLayoutBinding.listener);
+    }
     aiMobileLayoutMedia.addEventListener('change', syncAiResponsiveLayout);
+    aiResponsiveLayoutBinding = { media: aiMobileLayoutMedia, listener: syncAiResponsiveLayout };
 
     $(document).off('change', '#blai-ai-enabled').on('change', '#blai-ai-enabled', function() {
         const enabled = $(this).prop('checked') === true;
@@ -336,6 +353,10 @@ export function bindAiSettingsEvents() {
 
     $(document).off('change', '#blai-ai-auto-trigger-enabled').on('change', '#blai-ai-auto-trigger-enabled', function() {
         updateAiRewriteSetting('autoTriggerEnabled', $(this).prop('checked') === true, { markRulesDirty: false });
+    });
+
+    $(document).off('change', '#blai-ai-streaming-enabled').on('change', '#blai-ai-streaming-enabled', function() {
+        updateAiRewriteSetting('streamingEnabled', $(this).prop('checked') === true, { markRulesDirty: false });
     });
 
     $(document).off('change', '#blai-ai-api-preset').on('change', '#blai-ai-api-preset', function() {
@@ -406,6 +427,11 @@ export function bindAiSettingsEvents() {
 
     $(document).off('input change', '#blai-ai-api-key').on('input change', '#blai-ai-api-key', function() {
         updateAiRewriteSetting('apiKey', String($(this).val() || ''), { markRulesDirty: false });
+    });
+
+    $(document).off('input change', '#blai-ai-excluded-parameters, #blai-ai-additional-parameters').on('input change', '#blai-ai-excluded-parameters, #blai-ai-additional-parameters', function() {
+        const key = this.id === 'blai-ai-excluded-parameters' ? 'excludedParameters' : 'additionalParameters';
+        updateAiRewriteSetting(key, String($(this).val() || ''), { markRulesDirty: false });
     });
 
     $(document).off('change', '#blai-ai-model').on('change', '#blai-ai-model', function() {

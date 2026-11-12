@@ -76,11 +76,6 @@ function getBatchOperationContext(clickedIndex, rules) {
     return { isBatchMode, selectedIndexes, selectedSet, shouldBatch };
 }
 
-function shouldBatchTransferRule(clickedIndex, rules) {
-    if (!Number.isInteger(clickedIndex) || clickedIndex < 0 || clickedIndex >= rules.length) return false;
-    return getBatchOperationContext(clickedIndex, rules).shouldBatch;
-}
-
 function deleteSingleRule(rules, index) {
     const deletingRule = rules[index];
     if (!deletingRule) return false;
@@ -100,13 +95,6 @@ function deleteSelectedRules(rules, selectedIndexes) {
     return true;
 }
 
-function handleDeleteRule(index, rules) {
-    if (shouldBatchTransferRule(index, rules)) {
-        return deleteSelectedRules(rules, getSelectedIndexesFromState(rules));
-    }
-    return deleteSingleRule(rules, index);
-}
-
 function renderTagsPreserveBatchSelection() {
     const shell = document.getElementById('blai-purifier-popup');
     const activeElement = document.activeElement;
@@ -123,41 +111,6 @@ function renderTagsPreserveBatchSelection() {
             if (shell.isConnected) shell.scrollTop = 0;
         });
     }
-}
-
-function batchMoveRules(rules, selectedIndexes, direction) {
-    if (selectedIndexes.length <= 1) return false;
-    const selectedSet = new Set(selectedIndexes);
-    const sorted = [...selectedIndexes].sort((a, b) => a - b);
-
-    if (direction === 'up') {
-        if (sorted[0] === 0) return false;
-        for (let i = 0; i < sorted.length; i++) {
-            const idx = sorted[i];
-            const prev = idx - 1;
-            if (prev >= 0 && !selectedSet.has(prev)) {
-                [rules[prev], rules[idx]] = [rules[idx], rules[prev]];
-                selectedSet.delete(idx);
-                selectedSet.add(prev);
-            }
-        }
-        return true;
-    }
-
-    if (direction === 'down') {
-        if (sorted[sorted.length - 1] === rules.length - 1) return false;
-        for (let i = sorted.length - 1; i >= 0; i--) {
-            const idx = sorted[i];
-            const next = idx + 1;
-            if (next < rules.length && !selectedSet.has(next)) {
-                [rules[idx], rules[next]] = [rules[next], rules[idx]];
-                selectedSet.delete(idx);
-                selectedSet.add(next);
-            }
-        }
-        return true;
-    }
-    return false;
 }
 
 function isSearchGroupEditFlow() {
@@ -263,18 +216,18 @@ const subruleModeUIMap = {
     simple: {
         hint: '适合批量覆盖相近表达，支持 {} 组合和 * 通配。',
         targetPlaceholder: "简易语法 (每行一条)\n例如：{宛若,如同}{神明,恶魔}?",
-        replacementPlaceholder: "替换后词汇（每行一条，支持随机，可留空）\n留空时，命中后会直接删除",
+        replacementPlaceholder: "替换后词汇（每行一条，支持随机；$& 代表命中原文，可留空）\n留空时，命中后会直接删除",
     },
     text: {
         hint: '按普通词组逐项替换，适合稳定短语，长词会优先处理。',
         targetPlaceholder: "被替换词汇 (逗号/空格分隔)\n例如：嘴角勾起, 并不存在",
-        replacementPlaceholder: "替换后词汇（逗号/空格分隔，可留空）\n留空时，命中后会直接删除",
+        replacementPlaceholder: "替换后词汇（逗号/空格分隔；$& 代表命中原文，可留空）\n留空时，命中后会直接删除",
     },
     regex: {
         hint: '适合复杂匹配和捕获组替换；每次命中会从替换项里随机选一个。',
         targetPlaceholder: "正则匹配规则 (每行一条)\n支持裸模式 foo|bar 或 /foo|bar/gmu",
-        replacementPlaceholder: "替换模板（每行一条，支持随机；可用 $1、\\n，可留空）\n点“按行识别”后加入下方替换项",
-        regexEditPlaceholder: "正在编辑替换项；可用 $1、\\n\n点“更新替换项”保存修改",
+        replacementPlaceholder: "替换模板（每行一条，支持随机；可用 $&、$1、$<名称>、\\n，可留空）\n点“按行识别”后加入下方替换项",
+        regexEditPlaceholder: "正在编辑替换项；可用 $&、$1、$<名称>、\\n\n点“更新替换项”保存修改",
     },
 };
 
@@ -526,38 +479,6 @@ export function bindRuleEvents() {
         showRiskInfoModal(warning);
     });
     $(document).off('click', '.blai-rule-edit').on('click', '.blai-rule-edit', function() { openEditModal($(this).data('index')); });
-    $(document).off('click', '.blai-rule-transfer').on('click', '.blai-rule-transfer', function() {
-        const index = Number($(this).data('index'));
-        const rules = extension_settings[extensionName].rules || [];
-        if (!Number.isInteger(index) || index < 0 || index >= rules.length) return;
-        if (shouldBatchTransferRule(index, rules)) openTransferModal(getSelectedIndexesFromState(rules));
-        else openTransferModal(index);
-    });
-
-    $(document).off('click', '.blai-rule-move-up').on('click', '.blai-rule-move-up', function() {
-        const index = Number($(this).data('index'));
-        const rules = extension_settings[extensionName].rules || [];
-        if (!Number.isInteger(index) || index < 0 || index >= rules.length) return;
-        const ctx = getBatchOperationContext(index, rules);
-        if (ctx.shouldBatch) { if (!batchMoveRules(rules, ctx.selectedIndexes, 'up')) return; }
-        else { if (index <= 0) return; [rules[index - 1], rules[index]] = [rules[index], rules[index - 1]]; }
-        markRulesDataDirty();
-        saveSettingsDebounced();
-        renderTagsPreserveBatchSelection();
-    });
-
-    $(document).off('click', '.blai-rule-move-down').on('click', '.blai-rule-move-down', function() {
-        const index = Number($(this).data('index'));
-        const rules = extension_settings[extensionName].rules || [];
-        if (!Number.isInteger(index) || index < 0 || index >= rules.length) return;
-        const ctx = getBatchOperationContext(index, rules);
-        if (ctx.shouldBatch) { if (!batchMoveRules(rules, ctx.selectedIndexes, 'down')) return; }
-        else { if (index >= rules.length - 1) return; [rules[index], rules[index + 1]] = [rules[index + 1], rules[index]]; }
-        markRulesDataDirty();
-        saveSettingsDebounced();
-        renderTagsPreserveBatchSelection();
-    });
-
     $(document).off('change', '.blai-rule-toggle').on('change', '.blai-rule-toggle', async function() {
         const rules = extension_settings[extensionName].rules || [];
         const index = Number($(this).data('index'));
@@ -579,20 +500,6 @@ export function bindRuleEvents() {
         markRulesDataDirty();
         saveSettingsDebounced();
         renderTagsPreserveBatchSelection();
-    });
-
-    $(document).off('click', '.blai-rule-del').on('click', '.blai-rule-del', function() {
-        if (!confirm('确定要删除这个规则分组吗？删除后无法恢复。')) return;
-        const rules = extension_settings[extensionName].rules || [];
-        const index = Number($(this).data('index'));
-        if (!Number.isInteger(index) || index < 0 || index >= rules.length) return;
-        const deletingCount = shouldBatchTransferRule(index, rules) ? getSelectedIndexesFromState(rules).length : 1;
-        if (handleDeleteRule(index, rules)) {
-            markRulesDataDirty();
-            saveSettingsDebounced();
-            renderTagsPreserveBatchSelection();
-            showToast(deletingCount > 1 ? `已删除 ${deletingCount} 个合集` : '合集删除成功');
-        }
     });
 
     $(document).off('click', '#blai-add-subrule-btn').on('click', '#blai-add-subrule-btn', () => openSingleRuleModal(-1));
@@ -664,7 +571,7 @@ export function bindRuleEvents() {
     });
 
     $(document).off('click', '.blai-regex-replacement-chip-main').on('click', '.blai-regex-replacement-chip-main', function() {
-        if (startEditingRegexReplacementInput($(this).data('index'))) {
+        if (startEditingRegexReplacementInput($(this).attr('data-index'))) {
             $('#blai-modal-sub-rep').trigger('focus');
         }
     });
@@ -672,7 +579,7 @@ export function bindRuleEvents() {
     $(document).off('click', '.blai-regex-replacement-chip-remove').on('click', '.blai-regex-replacement-chip-remove', function(e) {
         e.preventDefault();
         e.stopPropagation();
-        removeRegexReplacementInput($(this).data('index'));
+        removeRegexReplacementInput($(this).attr('data-index'));
     });
 
     $(document).off('click', '#blai-modal-sub-save').on('click', '#blai-modal-sub-save', function() {

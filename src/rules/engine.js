@@ -2,8 +2,9 @@ import { extensionName } from '../settings/defaults.js';
 import { getAppContext } from '../host/appContext.js';
 import { programRuntimeState } from './state.js';
 import { logger } from '../log.js';
-import { buildSimpleWildcardPattern, compileRegexTarget } from './regex.js';
-import { collectMvuStatusPlaceholderRanges, mergeScopeTagsWithBuiltins } from '../scope/model.js';
+import { advanceRegexLastIndex, buildSimpleWildcardPattern, compileRegexTarget } from './regex.js';
+import { collectMvuStatusPlaceholderRanges } from '../scope/model.js';
+import { findNextScopeTagMatch, findScopeTagEndIndex, getEnabledScopeTags } from './scopeTags.js';
 import { buildChineseVariantPattern, getChineseTextVariantLengths } from '../zh/conversion.js';
 import { getZhVariantCompatOptions, isZhDictionaryReady } from '../zh/dictionary.js';
 
@@ -248,20 +249,20 @@ export function buildProcessors() {
  * @param {string[]} replacements 候选替换词列表。
  * @returns {string} 最终替换词。
  */
-export function pickReplacement(replacements) {
+function pickReplacement(replacements) {
     if (!Array.isArray(replacements) || replacements.length === 0) return '';
     const randIndex = Math.floor(Math.random() * replacements.length);
     return replacements[randIndex];
 }
 
-function extractRegexCaptures(args) {
+function splitReplaceCallbackArgs(args) {
     const hasNamedGroups = typeof args[args.length - 1] === 'object' && args[args.length - 1] !== null;
     const trailingMetaCount = hasNamedGroups ? 3 : 2;
     const captureCount = Math.max(0, args.length - trailingMetaCount);
-    return args.slice(0, captureCount);
+    return { captures: args.slice(0, captureCount), groups: hasNamedGroups ? args[args.length - 1] : null };
 }
 
-function renderRegexReplacementTemplate(template, captures) {
+function renderRegexReplacementTemplate(template, matchedText, { captures, groups }) {
     const source = String(template ?? '');
     let output = '';
 
@@ -285,14 +286,25 @@ function renderRegexReplacementTemplate(template, captures) {
         }
 
         if (char === '$') {
-            const firstDigit = source[index + 1];
-            if (/[1-9]/.test(firstDigit || '')) {
-                let captureDigits = firstDigit;
+            const nextChar = source[index + 1];
+            if (nextChar === '&') {
+                output += matchedText;
+                index++;
+                continue;
+            }
+            if (/[1-9]/.test(nextChar || '')) {
+                let captureDigits = nextChar;
                 const secondDigit = source[index + 2];
                 if (/\d/.test(secondDigit || '')) captureDigits += secondDigit;
                 const captureIndex = Number(captureDigits) - 1;
                 output += captures[captureIndex] ?? '';
                 index += captureDigits.length;
+                continue;
+            }
+            const nameEnd = nextChar === '<' && groups ? source.indexOf('>', index + 2) : -1;
+            if (nameEnd > index + 2) {
+                output += groups[source.slice(index + 2, nameEnd)] ?? '';
+                index = nameEnd;
                 continue;
             }
         }
@@ -338,27 +350,22 @@ export function applyStreamingProgram(originalText, choices) {
     return programText;
 }
 
+// Replacements may reuse the whole match with `$&`; regex replacements also accept `$1` and `$<name>`.
 export function resolveProcessorReplacement(proc, match, args = [], options = {}) {
+    const matchedText = String(match ?? '');
     if (proc?.kind === 'regex') {
         const reps = proc.replacements;
         if (!reps || reps.length === 0) return '';
         const rep = pickProgramCandidate(reps, proc, match, options);
-        return renderRegexReplacementTemplate(rep, extractRegexCaptures(args));
+        return renderRegexReplacementTemplate(rep, matchedText, splitReplaceCallbackArgs(args));
     }
 
-    if (proc?.kind === 'simple') {
-        const reps = proc.replacements;
-        if (!reps || reps.length === 0) return '';
-        const rep = pickProgramCandidate(reps, proc, match, options);
-        return String(rep ?? '');
-    }
-
-    const exactReps = proc?.replacerMap?.[match];
-    const targetEntry = exactReps ? null : findTextTargetEntryForMatch(proc, match);
-    const reps = exactReps || targetEntry?.replacements;
+    const reps = proc?.kind === 'simple'
+        ? proc.replacements
+        : proc?.replacerMap?.[match] || findTextTargetEntryForMatch(proc, match)?.replacements;
     if (!reps || reps.length === 0) return '';
     const rep = pickProgramCandidate(reps, proc, match, options);
-    return rep;
+    return String(rep ?? '').replaceAll('$&', () => matchedText);
 }
 
 function projectTrackedRangesThroughReplacement(ranges, start, end, replacementLength) {
@@ -455,19 +462,11 @@ export function countProcessorMatches(originalText, processors = []) {
             if (matchedText) {
                 if (!protectedRanges.some((range) => match.index < range.end && range.start < match.index + matchedText.length)) hitCount++;
             }
-            else regex.lastIndex++;
+            else advanceRegexLastIndex(regex, originalText);
         }
     });
 
     return hitCount;
-}
-
-function getEnabledScopeTagsForSettings(settings = {}) {
-    const scopeTags = mergeScopeTagsWithBuiltins(
-        settings?.scopeTags,
-        settings?.scopeTagBuiltinDismissed
-    );
-    return scopeTags.filter((tag) => tag.enabled !== false);
 }
 
 function getScopeTagModeForSettings(settings = {}) {
@@ -477,7 +476,7 @@ function getScopeTagModeForSettings(settings = {}) {
 export function countScopedProcessorMatches(originalText, processors = [], settings = {}) {
     if (typeof originalText !== 'string' || !originalText) return 0;
 
-    const scopeTags = getEnabledScopeTagsForSettings(settings);
+    const scopeTags = getEnabledScopeTags(settings);
     const shouldCleanseInside = getScopeTagModeForSettings(settings) === 'cleanse-inside';
     if (scopeTags.length === 0) {
         return shouldCleanseInside ? 0 : countProcessorMatches(originalText, processors);
@@ -500,7 +499,7 @@ export function countScopedProcessorMatches(originalText, processors = [], setti
         if (!shouldCleanseInside) countRange(cursor, index);
 
         const tagBodyStart = index + scopeTag.startTag.length;
-        const endIndex = originalText.indexOf(scopeTag.endTag, tagBodyStart);
+        const endIndex = findScopeTagEndIndex(originalText, tagBodyStart, scopeTag);
         if (endIndex < 0) {
             if (!shouldCleanseInside) countRange(tagBodyStart, originalText.length);
             break;
@@ -511,18 +510,6 @@ export function countScopedProcessorMatches(originalText, processors = [], setti
     }
 
     return hitCount;
-}
-
-function findNextScopeTagMatch(text, fromIndex, scopeTags) {
-    let nextMatch = null;
-    for (const scopeTag of scopeTags) {
-        const startIndex = text.indexOf(scopeTag.startTag, fromIndex);
-        if (startIndex < 0) continue;
-        if (!nextMatch || startIndex < nextMatch.index || (startIndex === nextMatch.index && scopeTag.startTag.length > nextMatch.scopeTag.startTag.length)) {
-            nextMatch = { index: startIndex, scopeTag };
-        }
-    }
-    return nextMatch;
 }
 
 /**
@@ -543,7 +530,7 @@ export function applyScopedReplacementsWithTrackedRanges(originalText, ranges = 
 
     const { extension_settings } = getAppContext();
     const scopeSettings = options.scopeSettings ?? (extension_settings?.[extensionName] || {});
-    const scopeTags = getEnabledScopeTagsForSettings(scopeSettings);
+    const scopeTags = getEnabledScopeTags(scopeSettings);
     if (getScopeTagModeForSettings(scopeSettings) === 'cleanse-inside' && scopeTags.length === 0) {
         return { text: originalText, ranges: [...ranges], valid: true };
     }
@@ -576,7 +563,7 @@ export function applyScopedCompiledReplacementsWithTrackedRanges(originalText, p
         && range.end <= source.length);
     if (!source || !valid) return { text: source, ranges: [...ranges], valid };
 
-    const scopeTags = getEnabledScopeTagsForSettings(scopeSettings);
+    const scopeTags = getEnabledScopeTags(scopeSettings);
     const shouldCleanseInside = getScopeTagModeForSettings(scopeSettings) === 'cleanse-inside';
     const transformRange = (start, end, shouldTransform) => {
         const localRanges = [];
@@ -642,7 +629,7 @@ export function applyScopedCompiledReplacementsWithTrackedRanges(originalText, p
         }
 
         const tagBodyStart = index + scopeTag.startTag.length;
-        const endIndex = source.indexOf(scopeTag.endTag, tagBodyStart);
+        const endIndex = findScopeTagEndIndex(source, tagBodyStart, scopeTag);
         if (endIndex < 0) {
             if (shouldCleanseInside) {
                 appendRange(index, source.length, false);

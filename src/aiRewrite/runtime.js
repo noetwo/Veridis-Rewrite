@@ -8,8 +8,9 @@ import { getMessageDiffMeta, isMessageDiffReverted } from '../diff/messageMeta.j
 import { getMessageDiffBranchKey } from '../chat/messageBranch.js';
 import { getCurrentChatIdentity } from '../host/context.js';
 import { generationLifecycle } from '../host/generationLifecycle.js';
-import { AiRewriteRequestFormatError, isAiRewriteRequestFormatError, isBadRequestError, requestAiRewrite } from './generation.js';
+import { AiRewriteRequestFormatError, isAiRewriteRequestFormatError, isBadRequestError, requestAiRewrite, getAiRewriteTransport } from './generation.js';
 import { recordAiRewriteDebug } from './debug.js';
+import { getBoundaryRepairItems, repairBoundaryCopies } from './boundaryRepair.js';
 import {
     getAiSettings,
     getAiConfigIssue,
@@ -20,6 +21,7 @@ import {
     getTaskFreshnessIssue,
     isTaskStillFresh,
     snapshotAiRewriteTaskSettings,
+    resolveManualProgramTail,
     validateAutomaticAiRewriteContent,
 } from './task.js';
 import { applyAcceptedRewrites, applyProgramFallbackRewrites } from './apply.js';
@@ -34,6 +36,7 @@ import {
     escapeRegExp,
     getAiXmlScopeTag,
 } from './matching.js';
+import { getVariableUpdateTail } from '../text/variableUpdates.js';
 
 // Owns normal-message readiness/scheduling, request orchestration, pending/final-cleanse,
 // retry/cancellation, status UI, and accepted/fallback routing; task checks, matching,
@@ -321,7 +324,7 @@ function isNonRetryableAiRewriteError(error) {
     return isAiRewriteResponseFormatError(error) || isAiRewriteRequestFormatError(error);
 }
 
-function applyAiProgramFallback(taskLike, reason = '') {
+function applyAiProgramFallback(taskLike, reason = '', detail = '') {
     const { chat } = getAppContext();
     const index = Number(taskLike?.index);
     if (!Array.isArray(chat) || !Number.isInteger(index) || index < 0 || index >= chat.length) {
@@ -345,7 +348,10 @@ function applyAiProgramFallback(taskLike, reason = '') {
             return { applied: false, reason: validation.reason || 'generation-message-mismatch' };
         }
     }
+    const hadProgressToast = isSameAiRewriteTask(aiRewriteState.statusTask, taskLike);
     const applyResult = applyProgramFallbackRewrites({ ...taskLike, messageRef: msg });
+    const tailNotice = getManualPreservedTailNotice(taskLike);
+    if (tailNotice) notifyAiRewriteStatus('warning', '末尾新增内容未处理', tailNotice, { timeOut: 10000 });
     if (applyResult.committed !== true) return { applied: false, reason: applyResult.reason };
 
     recordAiRewriteDebug('program-commit', {
@@ -365,6 +371,10 @@ function applyAiProgramFallback(taskLike, reason = '') {
         beforeLength: String(taskLike.snapshotText || '').length,
         afterLength: String(msg.mes || '').length,
     }, 'warn');
+    // The request's sticky progress toast has no other owner once the fallback has committed.
+    if (hadProgressToast) {
+        notifyAiRewriteStatus('warning', 'AI 改写未完成，已改用程序替换', detail ? `原因：${detail}` : '命中内容已按程序规则处理。', { timeOut: 8000 });
+    }
 
     return {
         applied: true,
@@ -375,9 +385,33 @@ function applyAiProgramFallback(taskLike, reason = '') {
     };
 }
 
+function getManualPreservedTailNotice(task) {
+    if (task?.automatic === true || task?.rebaseFromCurrentText === true) return '';
+    const tailState = resolveManualProgramTail(String(task?.claimedMessageText ?? ''), task?.claimedMeta);
+    // Appended variable updates and the MVU status placeholder are host data, not unprocessed prose.
+    return tailState && getVariableUpdateTail(tailState.tail, '') === null
+        ? '末尾新增内容未处理：按宿主追加内容原样保留。如需处理，请先撤回再改写。'
+        : '';
+}
+
+function getManualPreservedTailNoticeForMessage(payload) {
+    const { chat } = getAppContext();
+    const msg = Array.isArray(chat) ? chat[getAiRewriteMessageId(payload)] : null;
+    if (!isAssistantMessage(msg) || typeof msg.mes !== 'string') return '';
+    return getManualPreservedTailNotice({
+        claimedMessageText: msg.mes,
+        claimedMeta: getMessageDiffMeta(msg, getMessageDiffBranchKey(msg)),
+    });
+}
+
+function appendManualPreservedTailNotice(task, message) {
+    const notice = getManualPreservedTailNotice(task);
+    return notice ? `${message}\n\n${notice}` : message;
+}
+
 function formatAiRewriteCompletionMessage(task, message) {
     const elapsedSeconds = Math.max(0, Date.now() - task.startedAtMs) / 1000;
-    return `${message} · 用时 ${elapsedSeconds.toFixed(1)} 秒`;
+    return appendManualPreservedTailNotice(task, `${message} · 用时 ${elapsedSeconds.toFixed(1)} 秒`);
 }
 
 function finishAiRewriteApply(task, accepted) {
@@ -397,6 +431,14 @@ function finishAiRewriteApply(task, accepted) {
 
     const applyResult = applyAcceptedRewrites(task, accepted);
     const appliedCount = applyResult.appliedCount || 0;
+    if (applyResult.rejectedCount > 0) {
+        const rejectedMessage = applyResult.protectedCount > 0
+            ? `已应用 ${appliedCount} 项；${applyResult.protectedCount} 项涉及受保护注释，已保留注释并仅应用可安全定位的程序替换。`
+                + (applyResult.rejectedCount > applyResult.protectedCount ? '另有目标仍有回抄风险，保留原文。' : '')
+            : `已应用 ${appliedCount} 项；${applyResult.rejectedCount} 项仍有回抄风险，保留原文。`;
+        notifyAiRewriteStatus('warning', '部分目标未完成清理', appendManualPreservedTailNotice(task, rejectedMessage), { timeOut: 10000 });
+        return { status: 'partial', applyResult };
+    }
     if (appliedCount > 0) {
         recordAiRewriteDebug('run-success', {
             generationId: task.generationId || '',
@@ -410,10 +452,10 @@ function finishAiRewriteApply(task, accepted) {
             generationId: task.generationId || '',
             reason: applyResult.reason,
         }, 'warn');
-        const fallbackResult = applyAiProgramFallback(task, applyResult.reason || 'apply-failed');
+        const fallbackResult = applyAiProgramFallback(task, applyResult.reason || 'apply-failed', applyResult.reason || '');
         if (fallbackResult.applied) return { status: 'fallback-applied', applyResult, fallbackResult };
         if (task.automatic === true) generationLifecycle.clearStreamingProgram(task.generationId);
-        notifyAiRewriteStatus('error', 'AI 改写未写入', `改写结果未覆盖聊天数据：${applyResult.reason || fallbackResult.reason || 'apply-failed'}`, {
+        notifyAiRewriteStatus('error', 'AI 改写未写入', appendManualPreservedTailNotice(task, `改写结果未覆盖聊天数据：${applyResult.reason || fallbackResult.reason || 'apply-failed'}`), {
             timeOut: 8000,
             extendedTimeOut: 16000,
         });
@@ -451,11 +493,12 @@ function deferAiRewriteApplyUntilFinalCleanse(task, accepted) {
     return { status: 'deferred' };
 }
 
-function deferAiRewriteFallbackUntilFinalCleanse(task, reason) {
+function deferAiRewriteFallbackUntilFinalCleanse(task, reason, detail = '') {
     aiRewriteState.pendingApply = {
         mode: 'fallback',
         task,
         reason: String(reason || ''),
+        detail: String(detail || ''),
     };
     recordAiRewriteDebug('apply-deferred', {
         generationId: task.generationId || '',
@@ -500,7 +543,7 @@ function flushPendingAiRewriteApplyForMessageKey(messageKey) {
         finalCleanseSequence: rewriteState.finalCleanseSequence,
     });
     const result = entry.mode === 'fallback'
-        ? applyAiProgramFallback(entry.task, entry.reason)
+        ? applyAiProgramFallback(entry.task, entry.reason, entry.detail)
         : finishAiRewriteApply(entry.task, entry.accepted);
     return entry.mode === 'fallback'
         ? Number(result?.applied === true)
@@ -713,13 +756,28 @@ function buildAiRewriteCandidate(payload, options = {}) {
     const currentText = typeof msg.mes === 'string' ? msg.mes : '';
     const branchKey = getMessageDiffBranchKey(msg);
     const previous = getMessageDiffMeta(msg, branchKey);
+    const rebaseFromCurrentText = !isAutomatic && previous !== null
+        && resolveManualProgramTail(currentText, previous) === null;
     const frozenSnapshot = isAutomatic && payload && typeof payload === 'object' && typeof payload.snapshotText === 'string'
         ? payload.snapshotText
         : '';
     const sourceText = isAutomatic
         ? (frozenSnapshot || currentText)
-        : (previous?.originalMes ?? currentText);
-    if (!sourceText.trim()) return { task: null, reason: '目标消息为空' };
+        : (rebaseFromCurrentText ? currentText : (previous?.originalMes ?? currentText));
+    if (!sourceText.trim()) {
+        recordAiRewriteDebug('task-source-empty', {
+            index,
+            branchKey,
+            manual: !isAutomatic,
+            messageTextType: typeof msg.mes,
+            currentTextLength: currentText.length,
+            currentHasText: currentText.trim().length > 0,
+            retainedOriginalLength: previous?.originalMes.length ?? null,
+            retainedProgramLength: previous?.programMes.length ?? null,
+            rebaseFromCurrentText,
+        }, 'warn');
+        return { task: null, reason: '目标消息为空' };
+    }
 
     const taskSettings = snapshotAiRewriteTaskSettings(settings, aiSettings);
     const { wholeMessage, tagName } = getAiXmlScopeTag(taskSettings.aiSettings);
@@ -761,7 +819,7 @@ function buildAiRewriteCandidate(payload, options = {}) {
             sentenceTargetCount: originalItems.length,
             itemLengths: originalItems.map((item) => item.text.length),
             isStreaming: streamingRuntimeState.isStreamingGeneration === true,
-            source: !isAutomatic && previous ? 'retained-original' : 'host-original',
+            source: rebaseFromCurrentText ? 'edited-current' : (!isAutomatic && previous ? 'retained-original' : 'host-original'),
             rawSourceLength: currentText.length,
             sourceLength: sourceText.length,
             generationId: isAutomatic ? String(payload.generationId || '') : '',
@@ -783,6 +841,7 @@ function buildAiRewriteCandidate(payload, options = {}) {
             matchedAiRuleCount: countMatchedAiRules(matches),
             claimedMessageText: currentText,
             claimedMeta: previous,
+            rebaseFromCurrentText,
             automatic: isAutomatic,
             generationId: isAutomatic ? String(payload.generationId || '') : '',
             chatId: isAutomatic ? String(payload.chatId || '') : '',
@@ -991,6 +1050,22 @@ async function requestAcceptedRewritesOnce(task, rewriteState, attempt, maxAttem
                 return { stale: true, accepted };
             }
             const groupAccepted = parseAiResponse(rawResponse, new Map(group.items.map((item) => [item.id, item])));
+            const repairItems = getBoundaryRepairItems(task, group.items, groupAccepted);
+            task.boundaryRepairGroups ??= new Set();
+            if (repairItems.length && !task.boundaryRepairGroups.has(group.key)) {
+                task.boundaryRepairGroups.add(group.key);
+                recordAiRewriteDebug('boundary-repair-start', { generationId: task.generationId || '', count: repairItems.length });
+                try {
+                    const repairedCount = await repairBoundaryCopies(task, group, groupAccepted,
+                        prompt => requestAiRewrite(prompt, task.aiSettings, controller.signal, task));
+                    recordAiRewriteDebug('boundary-repair-result', { repairedCount, requestedCount: repairItems.length });
+                } catch (error) {
+                    if (controller.signal.aborted) throw error;
+                    recordAiRewriteDebug('boundary-repair-failed', { reason: error?.message || 'request-failed' }, 'warn');
+                }
+                const issue = getTaskFreshnessIssue(task);
+                if (issue) return { stale: true, accepted };
+            }
             groupAccepted.forEach((value, key) => accepted.set(key, value));
             completedGroupKeys.add(group.key);
         } catch (err) {
@@ -1061,6 +1136,10 @@ async function runAiRewriteForMessage(payload, options = {}) {
     if (!readyTask) {
         if (payload?.automatic === true) generationLifecycle.markRequestFailed(payload.generationId, taskCheck.reason || 'task-not-ready');
         notifyAiRewriteNotSent(taskCheck);
+        if (options.manual === true && !taskCheck.fallbackTask) {
+            const tailNotice = getManualPreservedTailNoticeForMessage(payload);
+            if (tailNotice) notifyAiRewriteStatus('warning', '末尾新增内容未处理', tailNotice, { timeOut: 10000 });
+        }
         return;
     }
     const { aiSettings, index, messageRef: msg, items } = readyTask;
@@ -1098,7 +1177,7 @@ async function runAiRewriteForMessage(payload, options = {}) {
         rawAiMatchCount: readyTask.rawAiMatchCount,
         matchedAiRuleCount: readyTask.matchedAiRuleCount,
         model: aiSettings.model,
-        transport: 'tavern-helper-custom-api',
+        transport: getAiRewriteTransport(),
         maxRetries: getAiRetryCount(aiSettings),
         isStreaming: streamingRuntimeState.isStreamingGeneration === true,
         waitForFinalCleanse,
@@ -1156,10 +1235,10 @@ async function runAiRewriteForMessage(payload, options = {}) {
         recordAiRewriteDebug('run-error', { generationId: task.generationId || '', reason: err?.message || '请求未完成' }, 'warn');
         if (isTaskStillFresh(task)) {
             if (!hasFinalCleanseAfterTaskStart(task)) {
-                deferAiRewriteFallbackUntilFinalCleanse(task, 'ai-failed');
+                deferAiRewriteFallbackUntilFinalCleanse(task, 'ai-failed', err?.message || '');
                 return;
             }
-            const fallbackResult = applyAiProgramFallback(task, 'ai-failed');
+            const fallbackResult = applyAiProgramFallback(task, 'ai-failed', err?.message || '');
             if (fallbackResult.applied) return { status: 'fallback-applied', fallbackResult };
         }
         notifyAiRewriteStatus('error', 'AI 改写失败', err?.message || '请求未完成', { timeOut: 8000, extendedTimeOut: 16000 });
@@ -1237,7 +1316,9 @@ export function requestManualAiRewriteForMessage(payload) {
     const task = taskCheck.task;
     if (!task) {
         recordAiRewriteDebug('not-sent', { reason: taskCheck.reason || '未满足发送条件', manual: true }, 'warn');
-        notifyAiRewriteStatus('error', 'AI 改写未发送', taskCheck.reason || '未满足发送条件');
+        const tailNotice = getManualPreservedTailNoticeForMessage(payload);
+        const message = taskCheck.reason || '未满足发送条件';
+        notifyAiRewriteStatus('error', 'AI 改写未发送', tailNotice ? `${message}\n\n${tailNotice}` : message);
         clearAiRewriteStatusToast();
         return false;
     }

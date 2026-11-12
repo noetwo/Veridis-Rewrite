@@ -21,6 +21,8 @@ function removeSnapshotIdentifiers(root) {
     ['mesid', 'data-mesid', 'messageid', 'data-message-id'].forEach((name) => root.removeAttribute(name));
 }
 
+const atomicMessageDisplaySwaps = new WeakMap();
+
 /**
  * 在宿主渲染最终消息期间保留一份不可交互的旧消息视觉快照。
  * 真实消息节点保持布局但不可见，宿主和其他插件可在其上完成全部渲染；release 后才显示最终节点。
@@ -55,10 +57,18 @@ export function beginAtomicMessageDisplaySwap(index) {
         zIndex: computed?.zIndex && computed.zIndex !== 'auto' ? computed.zIndex : '1',
     });
 
-    const previousVisibility = messageNode.style.visibility;
-    const previousMinHeight = messageNode.style.minHeight;
-    messageNode.style.visibility = 'hidden';
-    messageNode.style.minHeight = `${rect.height}px`;
+    let swapState = atomicMessageDisplaySwaps.get(messageNode);
+    if (!swapState) {
+        swapState = {
+            owners: 0,
+            previousVisibility: messageNode.style.visibility,
+            previousMinHeight: messageNode.style.minHeight,
+        };
+        atomicMessageDisplaySwaps.set(messageNode, swapState);
+        messageNode.style.visibility = 'hidden';
+        messageNode.style.minHeight = `${rect.height}px`;
+    }
+    swapState.owners++;
     document.body.appendChild(snapshot);
 
     let released = false;
@@ -67,9 +77,12 @@ export function beginAtomicMessageDisplaySwap(index) {
             if (released) return;
             released = true;
             snapshot.remove?.();
-            if (messageNode.isConnected !== false) {
-                messageNode.style.visibility = previousVisibility;
-                messageNode.style.minHeight = previousMinHeight;
+            if (--swapState.owners === 0) {
+                atomicMessageDisplaySwaps.delete(messageNode);
+                if (messageNode.isConnected !== false) {
+                    messageNode.style.visibility = swapState.previousVisibility;
+                    messageNode.style.minHeight = swapState.previousMinHeight;
+                }
             }
         },
     };
@@ -102,6 +115,7 @@ export function resolveMessageIndexFromDomNode(node) {
     ];
 
     for (const raw of attrs) {
+        if (raw == null || raw.trim() === '') continue;
         const n = Number(raw);
         if (Number.isInteger(n) && n >= 0) return n;
     }

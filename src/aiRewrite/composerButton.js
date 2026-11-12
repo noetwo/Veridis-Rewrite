@@ -11,6 +11,7 @@ export const composerButtonAiRewriteEvent = 'veridis-rewrite:manual-ai-rewrite-l
 
 const composerButtonScriptName = '[Veridis Rewrite] 手动 AI 改写按钮';
 const composerButtonScriptInfo = '由 Veridis Rewrite 管理；请通过 Veridis 工具页设置启用或停用。';
+const boundComposerEventSources = new WeakSet();
 const composerButtonScriptContent = `eventOn(getButtonEvent('${composerButtonName}'), () => {
     eventEmit('${composerButtonAiRewriteEvent}');
 });`;
@@ -124,6 +125,7 @@ export function bindComposerButtonAiRewriteEvent(
     eventSource,
     requestManualAiRewrite = requestManualAiRewriteForMessage,
 ) {
+    if (boundComposerEventSources.has(eventSource)) return;
     eventSource.on(composerButtonAiRewriteEvent, () => {
         const index = resolveLatestTrackableMessageIndex();
         if (index < 0) {
@@ -131,4 +133,5 @@ export function bindComposerButtonAiRewriteEvent(
         }
         return requestManualAiRewrite(index);
     });
+    boundComposerEventSources.add(eventSource);
 }

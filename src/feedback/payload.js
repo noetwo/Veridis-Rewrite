@@ -21,6 +21,34 @@ export const feedbackAreas = Object.freeze([
     'Other',
 ]);
 
+function sanitizeFeedbackBaseUrl(value) {
+    const source = String(value || '').trim();
+    return source.split(/[?#]/, 1)[0].replace(/^((?:[a-z][a-z\d+.-]*:)?\/\/)?[^/]*@/i, '$1');
+}
+
+const feedbackRuntimeLogPrivateFields = {
+    'parse-failed': ['preview', 'error'],
+    'boundary-repair-failed': ['reason'],
+    'request-error': ['reason'],
+    retry: ['reason'],
+    'run-error': ['reason'],
+    'fetch-failure': ['reason'],
+    'fetch-failure-ignored': ['reason'],
+    'streaming-processor-install-failed': ['reason'],
+};
+
+function projectFeedbackRuntimeLog(events) {
+    return events.map(event => {
+        const privateFields = Object.hasOwn(feedbackRuntimeLogPrivateFields, event.stage)
+            ? feedbackRuntimeLogPrivateFields[event.stage] : [];
+        return {
+            ...event,
+            details: Object.fromEntries(Object.entries(event.details || {})
+                .filter(([key]) => !privateFields.includes(key))),
+        };
+    });
+}
+
 function requiredText(value, fieldName) {
     const text = String(value || '').trim();
     if (!text) throw new Error(`${fieldName} is required.`);
@@ -117,7 +145,7 @@ export function buildFeedbackPayload(form = {}, selected = {}, readers = getFeed
             platform: requiredReaderValue(readers.getPlatform, 'Platform'),
             mvuSignal,
             aiRewrite: {
-                baseUrl: aiRewriteConfig.baseUrl,
+                baseUrl: sanitizeFeedbackBaseUrl(aiRewriteConfig.baseUrl),
                 model: aiRewriteConfig.model,
                 sampling: {
                     temperature: aiRewriteConfig.temperature,
@@ -148,7 +176,7 @@ export function buildFeedbackPayload(form = {}, selected = {}, readers = getFeed
         ].map(projectExtension);
     }
     if (selected.runtimeLog === true) {
-        diagnostics.aiRewrite = readers.getRuntimeLog();
+        diagnostics.aiRewrite = projectFeedbackRuntimeLog(readers.getRuntimeLog());
     }
 
     const deepCleanSelections = {

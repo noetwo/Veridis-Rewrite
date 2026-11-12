@@ -144,8 +144,10 @@ const chooseDeepCleanReviewBlock = (element) => {
     const branch = String($(element).attr('data-deep-clean-review-block-branch') || '');
     const alreadyActive = element.classList.contains('is-active');
     if (alreadyActive) return;
+    const itemIndex = getDeepCleanReviewSession()?.currentItemIndex;
     return withReadyReview(session => {
-        selectDeepCleanReviewBlock(session, session.currentItemIndex, blockIndex, branch);
+        if (session.currentItemIndex !== itemIndex) return;
+        selectDeepCleanReviewBlock(session, itemIndex, blockIndex, branch);
         renderDeepCleanReview(session, getDeepCleanLookaheadProgress());
         focusDeepCleanReviewBlock(blockIndex, branch);
     });
@@ -206,8 +208,7 @@ $(document).off('click', '#blai-deep-clean-apply').on('click', '#blai-deep-clean
     const session = getDeepCleanReviewSession();
     if (!session) return;
     $(this).prop('disabled', true);
-    $('#blai-deep-clean-content [contenteditable="true"]').attr('contenteditable', 'false');
-    $('#blai-deep-clean-content [contenteditable="true"]').attr('contenteditable', 'false');
+    $('#blai-deep-clean-content [contenteditable]:not([contenteditable="false"])').attr('contenteditable', 'false');
     try {
         const result = await runDeepCleanApply({
             onProgress: renderDeepCleanApplyProgress,

@@ -129,6 +129,7 @@ function renderDiffOperation(operation, section) {
         ['oldStart', 'oldEnd', 'newStart', 'newEnd'].forEach((key) => {
             if (Number.isFinite(Number(operation[key]))) attrs.push(`data-blai-${key.replace(/[A-Z]/g, m => `-${m.toLowerCase()}`)}="${Number(operation[key])}"`);
         });
+        if (operation.positionAmbiguous) attrs.push('data-blai-position-ambiguous="true"');
         const tag = operation.type === 'delete' ? 'del' : 'ins';
         return `<${tag} ${attrs.join(' ')}>${escapeHtml(operation.text)}</${tag}>`;
     }
@@ -176,6 +177,11 @@ function getDifferencePairOperations(pair) {
                 const span = spans[side.index];
                 coordinates[`${side.prefix}Start`] = span
                     ? span.sourceStart + side.offset - span.start : sourceLength;
+                if (operation.type === side.skip && (!span || side.offset === span.start)) {
+                    const previous = spans[side.index - 1];
+                    const previousEnd = previous ? previous.sourceStart + previous.end - previous.start : 0;
+                    if (previousEnd < coordinates[`${side.prefix}Start`]) coordinates.positionAmbiguous = true;
+                }
                 if (operation.type !== side.skip) length = Math.min(length, span.end - side.offset);
             }
             for (const side of sides) {
@@ -248,6 +254,9 @@ function getSnippetPairOperations(pair, operations) {
 export function renderDiffDocument(pairs, mode) {
     const blocks = [];
     for (const pair of pairs) {
+        // An unchanged later stage adds no comparison information to a full view.
+        if (mode === 'full' && pair.oldText === pair.newText
+            && pairs.some(other => other.oldText !== other.newText)) continue;
         const operations = getDifferencePairOperations(pair);
         const runs = (mode === 'full'
             ? operations

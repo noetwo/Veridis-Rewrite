@@ -102,14 +102,6 @@ function writeCachedPackage(packagePayload) {
     storage.setItem(CACHE_KEY, JSON.stringify(packagePayload));
 }
 
-export function removeZhDictionaryPackage(settings = getSettings()) {
-    const storage = getStorage();
-    if (storage) storage.removeItem(CACHE_KEY);
-    zhRuntimeState.zhVariantDictionary = null;
-    settings.zhVariantCompatEnabled = false;
-    updateSettingsDictionaryMeta(null, 'missing', '', settings);
-}
-
 function updateSettingsDictionaryMeta(meta, status = 'verified', error = '', targetSettings = getSettings()) {
     const settings = targetSettings;
     normalizeZhVariantSettings(settings);
@@ -288,27 +280,8 @@ export function isZhDictionaryReady(settings = getSettings()) {
     return restoreZhDictionaryPackageFromCache(settings);
 }
 
-export function hasVerifiedZhDictionaryPackageMeta(settings = getSettings()) {
-    normalizeZhVariantSettings(settings);
-    if (zhRuntimeState.zhVariantDictionary?.ready === true
-        && zhRuntimeState.zhVariantDictionary.packageVersion === ZH_DICTIONARY_PACKAGE_VERSION) {
-        return true;
-    }
-    const meta = settings?.zhVariantDictionary || {};
-    return meta.status === 'verified'
-        && meta.packageVersion === ZH_DICTIONARY_PACKAGE_VERSION
-        && Number(meta.bytes) === EXPECTED_TOTAL_BYTES
-        && Number(meta.entries) === EXPECTED_TOTAL_ENTRIES
-        && Number(meta.fileCount) === DICTIONARY_FILES.length
-        && Boolean(meta.digest);
-}
-
-export function getZhDictionaryPackageStatus(settings = getSettings(), options = {}) {
-    normalizeZhVariantSettings(settings);
-    const shouldHydrate = options?.hydrate === true;
-    const ready = shouldHydrate
-        ? isZhDictionaryReady(settings)
-        : hasVerifiedZhDictionaryPackageMeta(settings);
+export function getZhDictionaryPackageStatus(settings = getSettings()) {
+    const ready = isZhDictionaryReady(settings);
     const meta = settings?.zhVariantDictionary || {};
     return {
         ready,

@@ -1,0 +1,427 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { initAppContext } from '../src/host/appContext.js';
+import { defaultSettings, extensionName } from '../src/settings/defaults.js';
+import { applyBranchUnit } from '../src/deepClean/apply/chat.js';
+import { persistDeepCleanProposedBatch } from '../src/deepClean/apply/index.js';
+import { executeDeepCleanAiRequests } from '../src/deepClean/aiProcessing.js';
+import { planDeepCleanAiRequests } from '../src/deepClean/aiPlanning.js';
+import { processDeepCleanProgramCandidates } from '../src/deepClean/programProcessing.js';
+import { scanDeepCleanContentItems } from '../src/deepClean/scan.js';
+import { bindDeepCleanEvents } from '../src/deepClean/events.js';
+import { deepCleanRuntimeState } from '../src/deepClean/state.js';
+import { getDeepCleanInitialSelection, requestDeepCleanStop, runDeepCleanScan, setDeepCleanFinalSelection, startDeepCleanRun } from '../src/deepClean/lifecycle.js';
+import { resolveDeepCleanReviewedText, setDeepCleanReviewBlockText } from '../src/deepClean/review.js';
+import { readLateShujukuV1Cells } from '../src/shujuku/deepClean/v1.js';
+import initSqlJs from '../vendor/sql.js/sql-wasm.mjs';
+
+const characterKey = 'fixture.png';
+const chatId = 'fixture';
+const jsonResponse = value => ({ ok: true, json: async () => structuredClone(value) });
+function deferred() {
+    let resolve;
+    const promise = new Promise(done => { resolve = done; });
+    return { promise, resolve };
+}
+function harness(t, messages = []) {
+    const settings = structuredClone(defaultSettings);
+    Object.assign(settings, { logLevel: 0, guidedTourSeen: { main: true, deepClean: true }, activePreset: 'Fixture',
+        presets: { Fixture: { rules: [], aiRewrite: {} } } });
+    const host = { chat: messages, characterId: 0, chatId, characters: [{ avatar: characterKey, name: 'Fixture' }],
+        chatMetadata: {}, getRequestHeaders: () => ({}), getWorldInfoNames: () => [], powerUserSettings: {} };
+    initAppContext({ chat: messages, extension_settings: { [extensionName]: settings }, saveSettingsDebounced() {},
+        getSillyTavernContext: () => host, getWorldInfoState: () => ({}), getCurrentPersonaIdentity: () => '' });
+    deepCleanRuntimeState.deepCleanPhase = null;
+    deepCleanRuntimeState.deepCleanSelection = null;
+    const previousFetch = globalThis.fetch;
+    t.after(() => {
+        globalThis.fetch = previousFetch;
+        deepCleanRuntimeState.deepCleanPhase = null;
+        deepCleanRuntimeState.deepCleanSelection = null;
+    });
+    return { host, settings };
+}
+function changeFor(kind, originalText, reviewedText, extra = {}) {
+    return { itemIndex: 0, kind, originalText, reviewedText,
+        locator: { characterKey, chatId, messageIndex: 1, ...extra } };
+}
+function savingFetch(duringSave, sourceBranch = null) {
+    const saves = [];
+    const fetchImpl = async (url, options) => {
+        if (url === '/api/chats/get' && sourceBranch) return jsonResponse(sourceBranch);
+        assert.equal(url, '/api/chats/save');
+        const payload = JSON.parse(options.body);
+        saves.push(payload.chat);
+        await duringSave?.(payload.chat);
+        return jsonResponse({ ok: true });
+    };
+    return { fetchImpl, saves };
+}
+
+for (const kind of ['user-message', 'assistant-swipe']) {
+    test(`chat save preserves a concurrent ${kind} edit and reports the sync conflict`, async t => {
+        const message = { is_user: kind === 'user-message', mes: 'old' };
+        const { host } = harness(t, [message]);
+        const change = changeFor(kind, 'old', 'cleaned', kind === 'assistant-swipe' ? { branch: 'main' } : {});
+        const { fetchImpl, saves } = savingFetch(() => { message.mes = 'edited during save'; });
+        const run = { contentItems: [change], programProposedResults: [{ itemIndex: 0, programCandidate: 'cleaned' }] };
+        const result = await persistDeepCleanProposedBatch(run, [0], { fetchImpl, context: host });
+        assert.equal(saves[0][1].mes, 'cleaned');
+        assert.equal(message.mes, 'edited during save');
+        assert.equal(result.unitResults[0].status, 'failed');
+        assert.match(result.unitResults[0].error, /聊天已保存.*跳过内存同步/);
+    });
+}
+
+test('chat save never synchronizes a neighbor shifted into the deleted target position', async t => {
+    const target = { is_user: true, mes: 'old' };
+    const neighbor = { is_user: true, mes: 'neighbor' };
+    const { host } = harness(t, [target, neighbor]);
+    const { fetchImpl } = savingFetch(() => { host.chat.splice(0, 1); });
+    await assert.rejects(applyBranchUnit(fetchImpl, host, characterKey, chatId, [changeFor('user-message', 'old', 'cleaned')]), /跳过内存同步/);
+    assert.deepEqual(host.chat, [neighbor]);
+    assert.equal(neighbor.mes, 'neighbor');
+});
+
+test('chat save requires message identity even when a replacement has the same frozen text', async t => {
+    const target = { is_user: true, mes: 'old' };
+    const { host } = harness(t, [target]);
+    const replacement = { is_user: true, mes: 'old' };
+    const { fetchImpl } = savingFetch(() => { host.chat[0] = replacement; });
+    await assert.rejects(applyBranchUnit(fetchImpl, host, characterKey, chatId, [changeFor('user-message', 'old', 'cleaned')]), /跳过内存同步/);
+    assert.equal(replacement.mes, 'old');
+});
+
+for (const form of ['string', 'object']) {
+    test(`${form} swipe selected during save supplies its own new current text`, async t => {
+        const right = form === 'object' ? { mes: 'right', custom: 'keep' } : 'right';
+        const message = { is_user: false, mes: 'left', swipe_id: 0, swipes: ['left', right] };
+        const { host } = harness(t, [message]);
+        const { fetchImpl, saves } = savingFetch(() => { message.swipe_id = 1; message.mes = 'right'; });
+        await applyBranchUnit(fetchImpl, host, characterKey, chatId, [changeFor('assistant-swipe', 'right', 'right cleaned', { swipeIndex: 1 })]);
+        assert.equal(saves[0][1].mes, 'left');
+        assert.equal(message.mes, 'right cleaned');
+        assert.equal(message.swipe_id, 1);
+        assert.equal(form === 'object' ? message.swipes[1].mes : message.swipes[1], 'right cleaned');
+        if (form === 'object') assert.deepEqual(message.swipes[1], { mes: 'right cleaned', custom: 'keep' });
+    });
+
+    test(`${form} current swipe preserves an unsaved live body edit`, async t => {
+        const swipe = form === 'object' ? { mes: 'old', custom: 'keep' } : 'old';
+        const message = { is_user: false, mes: 'old', swipe_id: 0, swipes: [swipe] };
+        const { host } = harness(t, [message]);
+        const { fetchImpl } = savingFetch(() => { message.mes = 'edited current body'; });
+        await assert.rejects(applyBranchUnit(fetchImpl, host, characterKey, chatId,
+            [changeFor('assistant-swipe', 'old', 'cleaned', { swipeIndex: 0 })]), /跳过内存同步/);
+        assert.equal(message.mes, 'edited current body');
+        assert.equal(form === 'object' ? message.swipes[0].mes : message.swipes[0], 'old');
+    });
+}
+
+test('object swipes persist with sibling changes and preserve non-text object fields', async t => {
+    const message = { is_user: false, mes: 'old', swipe_id: 0, swipes: [{ mes: 'old', custom: { value: 7 } }] };
+    const user = { is_user: true, mes: 'other old' };
+    const { host } = harness(t, [message, user]);
+    const { fetchImpl, saves } = savingFetch(() => { message.swipes[0].custom.value = 8; });
+    const other = changeFor('user-message', 'other old', 'other cleaned', { messageIndex: 2 });
+    await applyBranchUnit(fetchImpl, host, characterKey, chatId,
+        [changeFor('assistant-swipe', 'old', 'cleaned', { swipeIndex: 0 }), other]);
+    assert.deepEqual(saves[0][1].swipes[0], { mes: 'cleaned', custom: { value: 7 } });
+    assert.equal(saves[0][2].mes, 'other cleaned');
+    assert.deepEqual(message.swipes[0], { mes: 'cleaned', custom: { value: 8 } });
+    assert.equal(message.mes, 'cleaned');
+    assert.equal(user.mes, 'other cleaned');
+});
+
+test('chat opened during save with an extra host runtime field is synchronized at completion', async t => {
+    const message = { is_user: true, mes: 'old', send_date: 'fixture-date' };
+    const branch = [{ chat_metadata: {} }, message];
+    const { host } = harness(t);
+    host.chatId = 'another';
+    const { fetchImpl } = savingFetch(() => {
+        host.chatId = chatId;
+        host.chat = [{ ...structuredClone(message), hostRuntime: { loaded: true } }];
+    }, branch);
+    await applyBranchUnit(fetchImpl, host, characterKey, chatId, [changeFor('user-message', 'old', 'cleaned')]);
+    assert.equal(host.chat[0].mes, 'cleaned');
+    assert.deepEqual(host.chat[0].hostRuntime, { loaded: true });
+});
+
+const alreadyReviewedKinds = {
+    'user-message': {
+        create: () => ({ is_user: true, mes: 'old' }),
+        change: () => changeFor('user-message', 'old', 'cleaned'),
+        markCleaned: message => { message.mes = 'cleaned'; },
+    },
+    'assistant main': {
+        create: () => ({ is_user: false, mes: 'old' }),
+        change: () => changeFor('assistant-swipe', 'old', 'cleaned', { branch: 'main' }),
+        markCleaned: message => { message.mes = 'cleaned'; },
+    },
+    'string swipe': {
+        create: () => ({ is_user: false, mes: 'old', swipe_id: 0, swipes: ['old'] }),
+        change: () => changeFor('assistant-swipe', 'old', 'cleaned', { swipeIndex: 0 }),
+        markCleaned: message => { message.mes = 'cleaned'; message.swipes[0] = 'cleaned'; },
+    },
+    'object swipe': {
+        create: () => ({ is_user: false, mes: 'old', swipe_id: 0, swipes: [{ mes: 'old', custom: { value: 7 } }] }),
+        change: () => changeFor('assistant-swipe', 'old', 'cleaned', { swipeIndex: 0 }),
+        markCleaned: message => { message.mes = 'cleaned'; message.swipes[0].mes = 'cleaned'; },
+    },
+};
+for (const openInitially of [true, false]) {
+    for (const [kind, fixture] of Object.entries(alreadyReviewedKinds)) {
+        test(`${openInitially ? 'open' : 'newly opened'} chat already holding the reviewed ${kind} text synchronizes without a conflict`, async t => {
+            const message = fixture.create();
+            const { host } = harness(t, openInitially ? [message] : []);
+            if (!openInitially) host.chatId = 'another';
+            const { fetchImpl } = savingFetch(() => {
+                if (openInitially) {
+                    fixture.markCleaned(message);
+                    return;
+                }
+                const opened = { ...structuredClone(message), hostRuntime: { loaded: true } };
+                fixture.markCleaned(opened);
+                host.chatId = chatId;
+                host.chat = [opened];
+            }, openInitially ? null : [{ chat_metadata: {} }, message]);
+            await applyBranchUnit(fetchImpl, host, characterKey, chatId, [fixture.change()]);
+            const synced = host.chat[0];
+            if (openInitially) assert.equal(synced, message);
+            else assert.deepEqual(synced.hostRuntime, { loaded: true });
+            assert.equal(synced.mes, 'cleaned');
+            if (kind === 'string swipe') assert.equal(synced.swipes[0], 'cleaned');
+            if (kind === 'object swipe') assert.deepEqual(synced.swipes[0], { mes: 'cleaned', custom: { value: 7 } });
+        });
+    }
+}
+
+test('newly opened chat keeps an edit that differs from its frozen save source', async t => {
+    const branch = [{ chat_metadata: {} }, { is_user: true, mes: 'old' }];
+    const { host } = harness(t);
+    host.chatId = 'another';
+    const { fetchImpl } = savingFetch(() => {
+        host.chatId = chatId;
+        host.chat = [{ is_user: true, mes: 'opened and edited' }];
+    }, branch);
+    await assert.rejects(applyBranchUnit(fetchImpl, host, characterKey, chatId, [changeFor('user-message', 'old', 'cleaned')]), /跳过内存同步/);
+    assert.equal(host.chat[0].mes, 'opened and edited');
+});
+
+test('V1 migration path synchronizes a chat opened during its final save', async t => {
+    await initSqlJs({ wasmBinary: await readFile(new URL('../vendor/sql.js/sql-wasm.wasm', import.meta.url)) });
+    const state = { sheet_notes: { uid: 'sheet_notes', name: 'notes', sourceData: { ddl: 'CREATE TABLE notes (row_id INTEGER PRIMARY KEY, body TEXT);' },
+        content: [['row_id', 'body'], ['1', 'old cell']] } };
+    let branch = [{ chat_metadata: { TavernDB_ACU_InternalSheetGuide: { tags: { i: { templateScopeMode: 'chat_override', data: state } } } } },
+        { is_user: false, mes: 'old body', TavernDB_ACU_IsolatedData: { i: { _acu_storage_version: 1, _acu_storage_mode: 'checkpoint', independentData: state } } }];
+    const { host } = harness(t);
+    host.chatId = 'another';
+    host.extensionSettings = { __userscripts: { shujuku_v120__userscript_settings_v1: {
+        shujuku_v120_profile_v1__i__settings: { skipUpdateFloors: 0 } } } };
+    const [cell] = await readLateShujukuV1Cells(branch, { chatId, context: host });
+    assert.ok(cell);
+    const cellChange = { itemIndex: 1, kind: 'shujuku-cell', storageProtocol: 'v1', originalText: cell.originalText, reviewedText: 'cleaned cell',
+        locator: { characterKey, chatId, isolationKey: cell.isolationKey, sheetKey: cell.sheetKey, rowId: cell.rowId, columnKey: cell.columnKey } };
+    let saveCount = 0;
+    const fetchImpl = async (url, options) => {
+        if (url === '/api/chats/get') return jsonResponse(branch);
+        assert.equal(url, '/api/chats/save');
+        if (++saveCount === 2) {
+            host.chatId = chatId;
+            host.chat = structuredClone(branch.slice(1));
+            host.chatMetadata = structuredClone(branch[0].chat_metadata);
+        }
+        branch = JSON.parse(options.body).chat;
+        return jsonResponse({ ok: true });
+    };
+    await applyBranchUnit(fetchImpl, host, characterKey, chatId,
+        [changeFor('assistant-swipe', 'old body', 'cleaned body', { branch: 'main' }), cellChange]);
+    assert.equal(saveCount, 2);
+    assert.equal(host.chat[0].mes, 'cleaned body');
+    assert.deepEqual(host.chat[0].TavernDB_ACU_IsolatedData, branch[1].TavernDB_ACU_IsolatedData);
+});
+
+test('overlapping Program-projected AI targets fail safely and retain the Program-only candidate', async t => {
+    harness(t);
+    const previousRouter = globalThis.CultivationRuleRouter;
+    globalThis.CultivationRuleRouter = {};
+    t.after(() => { globalThis.CultivationRuleRouter = previousRouter; });
+    const input = { processingMode: 'program-ai', messageAiScope: 'whole-message', processingSemantics: {},
+        preset: { aiRewrite: {}, rules: [{ name: 'Fixture', enabled: true, subRules: [
+            { enabled: true, mode: 'text', rewriteMode: 'ai', targets: ['Bad', 'Ugly'], replacements: [''], aiPromptTemplate: 'Rewrite neutrally.' },
+            { enabled: true, mode: 'text', rewriteMode: 'program', targets: ['Bad. Ugly.'], replacements: ['Merged.'] },
+        ] }] }, aiConnection: { baseUrl: 'https://fixture.invalid/v1', apiKey: 'fixture-key', model: 'fixture-model' } };
+    const contentItems = [{ kind: 'user-message', originalText: 'Bad. Ugly.', programEligible: true, aiEligible: true }];
+    const scanResult = await scanDeepCleanContentItems(input, contentItems);
+    const programProposedResults = processDeepCleanProgramCandidates(input, contentItems, scanResult);
+    const run = { input, contentItems, scanResult, programProposedResults };
+    run.aiRequestPlan = planDeepCleanAiRequests(run);
+    const [requestItem] = run.aiRequestPlan.requests[0].requestItems;
+    assert.equal(requestItem.rewriteItems.length, 2);
+    assert.deepEqual(requestItem.rewriteItems.map(item => [item.relativeStart, item.text]), [[0, 'Merged.'], [0, 'Merged.']]);
+    const reply = Object.fromEntries(requestItem.rewriteItems.map((item, index) => [item.id, index ? 'BBBBBBBBBB' : 'AAAAAAAAAA']));
+    globalThis.fetch = async () => jsonResponse({ choices: [{ message: { content: JSON.stringify(reply) } }] });
+    const result = await executeDeepCleanAiRequests(run);
+    assert.deepEqual(result.aiFailedItemIndexes, [0]);
+    assert.deepEqual(result.aiProposedResults, []);
+    assert.equal(result.programProposedResults[0].programCandidate, 'Merged.');
+});
+
+test('adjacent AI target ranges still apply without being classified as overlapping', async t => {
+    harness(t);
+    const previousRouter = globalThis.CultivationRuleRouter;
+    globalThis.CultivationRuleRouter = {};
+    t.after(() => { globalThis.CultivationRuleRouter = previousRouter; });
+    const rewriteItems = [{ id: 'item-0-hit-1', segmentIndex: 0, relativeStart: 0, start: 0, end: 2, text: 'aa', matches: [] },
+        { id: 'item-0-hit-2', segmentIndex: 0, relativeStart: 2, start: 2, end: 4, text: 'bb', matches: [] }];
+    const requestItem = { itemIndex: 0, requestSource: 'aabb', sourceSegments: [{ start: 0, end: 4 }], rewriteItems };
+    const run = { input: { preset: { aiRewrite: {} }, processingSemantics: {},
+        aiConnection: { baseUrl: 'https://fixture.invalid/v1', apiKey: 'fixture-key', model: 'fixture-model' } },
+        contentItems: [{ originalText: 'aabb' }], programProposedResults: [], aiRequestPlan: { requests: [{ requestItems: [requestItem] }] } };
+    globalThis.fetch = async () => jsonResponse({ choices: [{ message: { content: JSON.stringify({ 'item-0-hit-1': 'AA', 'item-0-hit-2': 'BB' }) } }] });
+    const result = await executeDeepCleanAiRequests(run);
+    assert.deepEqual(result.aiFailedItemIndexes, []);
+    assert.equal(result.aiProposedResults[0].aiCandidate, 'AABB');
+});
+
+function domHarness(t) {
+    const previous = Object.fromEntries(['$', 'document', 'HTMLElement', 'Worker'].map(key => [key, globalThis[key]]));
+    const handlers = new Map();
+    const nodes = new Map();
+    const editors = [];
+    const workers = [];
+    globalThis.document = { querySelector: () => null, getElementById: () => null };
+    globalThis.HTMLElement = class {};
+    globalThis.Worker = class {
+        constructor() { workers.push(this); }
+        postMessage(payload) { this.payload = payload; }
+        terminate() { this.terminated = true; }
+        complete() {
+            const result = this.payload.pairs.map(({ oldText, newText }) => [
+                { type: 'delete', text: oldText }, { type: 'insert', text: newText }]);
+            this.onmessage({ data: { result } });
+        }
+    };
+    const wrap = elements => {
+        const api = { length: elements.length,
+            off() { return api; }, on(event, selector, handler) { handlers.set(`${event}:${selector}`, handler); return api; },
+            attr(name, value) {
+                if (value === undefined) return elements[0]?.attrs?.[name];
+                elements.forEach(element => { (element.attrs ||= {})[name] = value; });
+                return api;
+            },
+            prop(name, value) {
+                if (value === undefined) return elements[0]?.[name];
+                elements.forEach(element => { element[name] = value; });
+                return api;
+            },
+            val(value) { if (value === undefined) return elements[0]?.value || ''; elements.forEach(element => { element.value = value; }); return api; },
+            html(value) { elements.forEach(element => { element.innerHTML = value; }); return api; },
+            text(value) { elements.forEach(element => { element.textContent = value; }); return api; },
+            addClass() { return api; }, removeClass() { return api; }, toggleClass() { return api; },
+        };
+        return api;
+    };
+    globalThis.$ = selector => {
+        if (typeof selector !== 'string') return wrap([selector]);
+        if (selector.startsWith('#blai-deep-clean-content ') && selector.includes('[contenteditable')) {
+            const required = selector.match(/\[contenteditable="([^"]+)"\]/)?.[1];
+            return wrap(editors.filter(editor => selector.includes(':not(')
+                ? editor.attrs.contenteditable !== 'false'
+                : !required || editor.attrs.contenteditable === required));
+        }
+        if (!nodes.has(selector)) nodes.set(selector, { attrs: {} });
+        return wrap([nodes.get(selector)]);
+    };
+    t.after(() => { for (const [key, value] of Object.entries(previous)) globalThis[key] = value; });
+    bindDeepCleanEvents();
+    return { workers, editors,
+        element: attrs => ({ attrs, classList: { contains: () => false } }),
+        fire(event, selector, element = { attrs: {} }) {
+            const handler = handlers.get(`${event}:${selector}`);
+            assert.equal(typeof handler, 'function', selector);
+            return handler.call(element, { preventDefault() {} });
+        },
+    };
+}
+function reviewFixture() {
+    const session = { currentItemIndex: 0, reviewItemIndexes: [0, 1], viewMode: 'review',
+        processedRun: { contentItems: [{ kind: 'user-message', originalText: 'old0', locator: {} }, { kind: 'user-message', originalText: 'old1', locator: {} }] },
+        reviewItems: [0, 1].map(itemIndex => ({ itemIndex, blocks: [{ type: 'diff', active: 'new',
+            oldRuns: [{ source: 'baseline', text: `old${itemIndex}` }], newRuns: [{ source: 'baseline', text: `new${itemIndex}` }] }] })) };
+    const lifecycle = { currentReviewSession: session, stopRequested: false, lookahead: null };
+    deepCleanRuntimeState.deepCleanPhase = 'review';
+    deepCleanRuntimeState.deepCleanSelection = lifecycle;
+    return session;
+}
+
+test('queued old-item branch selection cannot mutate the next review item after navigation', async t => {
+    harness(t);
+    const dom = domHarness(t);
+    const session = reviewFixture();
+    const editing = setDeepCleanReviewBlockText(session, 0, 0, 'edited0');
+    const navigation = dom.fire('click', '[data-deep-clean-review-nav]', dom.element({ 'data-deep-clean-review-nav': 'next' }));
+    dom.fire('click', '[data-deep-clean-review-block-branch]', dom.element({
+        'data-deep-clean-review-block-index': '0', 'data-deep-clean-review-block-branch': 'old' }));
+    dom.workers[0].complete();
+    await editing;
+    await navigation;
+    assert.equal(session.currentItemIndex, 1);
+    assert.equal(resolveDeepCleanReviewedText(session, 1), 'new1');
+    assert.equal(resolveDeepCleanReviewedText(session, 0), 'edited0');
+});
+
+test('Apply synchronously locks plaintext-only editors before awaiting pending comparisons', async t => {
+    harness(t);
+    const dom = domHarness(t);
+    const session = reviewFixture();
+    const editor = { attrs: { contenteditable: 'plaintext-only' } };
+    dom.editors.push(editor);
+    const editing = setDeepCleanReviewBlockText(session, 0, 0, 'edited0');
+    const applying = dom.fire('click', '#blai-deep-clean-apply');
+    assert.equal(editor.attrs.contenteditable, 'false');
+    requestDeepCleanStop();
+    await editing;
+    await applying;
+});
+
+test('late finalizer of a stopped scan cannot stop a newer Initial Selection', async t => {
+    harness(t);
+    const readStarted = deferred();
+    const readFinished = deferred();
+    globalThis.fetch = async url => {
+        if (url === '/api/avatars/get' || url === '/api/characters/chats') return jsonResponse([]);
+        assert.equal(url, '/api/characters/get');
+        readStarted.resolve();
+        return readFinished.promise;
+    };
+    await startDeepCleanRun();
+    setDeepCleanFinalSelection('character', [characterKey]);
+    const scanning = runDeepCleanScan();
+    await readStarted.promise;
+    assert.equal(requestDeepCleanStop(), 'stopped');
+    const newerSelection = await startDeepCleanRun();
+    readFinished.resolve(jsonResponse({ data: { description: 'old' } }));
+    assert.equal(await scanning, null);
+    assert.equal(deepCleanRuntimeState.deepCleanPhase, 'initial-selection');
+    assert.equal(getDeepCleanInitialSelection(), newerSelection);
+});
+
+test('reopening Initial Selection retries a failed inventory request', async t => {
+    harness(t);
+    const dom = domHarness(t);
+    let avatarRequests = 0;
+    globalThis.fetch = async url => {
+        if (url === '/api/avatars/get') return ++avatarRequests === 1 ? { ok: false } : jsonResponse([]);
+        assert.equal(url, '/api/characters/chats');
+        return jsonResponse([]);
+    };
+    await dom.fire('click', '#blai-deep-clean-btn');
+    assert.equal(getDeepCleanInitialSelection(), null);
+    assert.notEqual(deepCleanRuntimeState.deepCleanPhase, 'initial-selection');
+    await dom.fire('click', '#blai-deep-clean-btn');
+    assert.equal(avatarRequests, 2);
+    assert.ok(getDeepCleanInitialSelection());
+    assert.equal(deepCleanRuntimeState.deepCleanPhase, 'initial-selection');
+});

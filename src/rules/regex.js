@@ -5,6 +5,17 @@ import { getChineseCharVariants } from '../zh/conversion.js';
 const SIMPLE_WILDCARD_STOP_CHARS = ",，。.!?！？；;\n";
 const REGEX_LITERAL_ALLOWED_FLAGS = new Set(['d', 'g', 'i', 'm', 's', 'u', 'v', 'y']);
 
+export function advanceRegexLastIndex(regex, text) {
+    const index = regex.lastIndex;
+    let step = 1;
+    if ((regex.unicode || regex.unicodeSets) && index + 1 < text.length) {
+        const first = text.charCodeAt(index);
+        const second = text.charCodeAt(index + 1);
+        if (first >= 0xD800 && first <= 0xDBFF && second >= 0xDC00 && second <= 0xDFFF) step = 2;
+    }
+    regex.lastIndex = index + step;
+}
+
 function findLastUnescapedSlash(text) {
     for (let i = text.length - 1; i > 0; i--) {
         if (text[i] !== '/') continue;

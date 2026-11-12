@@ -1,4 +1,4 @@
-const xmlCommentPattern = /<!--[\s\S]*?-->/g;
+const xmlCommentPattern = /<!--(?:[\s\S]*?-->|[\s\S]*$)/g;
 
 export function collectXmlCommentRanges(text) {
     const source = String(text ?? '');
@@ -9,7 +9,6 @@ export function collectXmlCommentRanges(text) {
         const start = match.index;
         const end = start + match[0].length;
         ranges.push({ start, end });
-        if (match[0].length === 0) xmlCommentPattern.lastIndex += 1;
     }
     xmlCommentPattern.lastIndex = 0;
     return ranges;
