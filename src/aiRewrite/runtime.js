@@ -34,7 +34,7 @@ import {
     collectAiMatches,
     collectAiXmlScopeSegments,
     escapeRegExp,
-    getAiXmlScopeTag,
+    getAiXmlScopeTags,
 } from './matching.js';
 import { getVariableUpdateTail } from '../text/variableUpdates.js';
 
@@ -270,7 +270,7 @@ function freezeAiRewriteContentIdentity(payload, snapshotText, aiSettings) {
     const scoped = extractCurrentAiRewriteScope(snapshotText, aiSettings);
     if (!scoped.ok) return null;
     const branchKey = getMessageDiffBranchKey(messageRef);
-    const xmlTag = getAiXmlScopeTag(aiSettings).tagName;
+    const xmlTag = getAiXmlScopeTags(aiSettings).tagNames.join(',');
     const identity = { branchKey };
     session.contentIdentity = identity;
     recordAiRewriteDebug('content-snapshot-frozen', {
@@ -780,15 +780,15 @@ function buildAiRewriteCandidate(payload, options = {}) {
     }
 
     const taskSettings = snapshotAiRewriteTaskSettings(settings, aiSettings);
-    const { wholeMessage, tagName } = getAiXmlScopeTag(taskSettings.aiSettings);
+    const { wholeMessage, tagNames } = getAiXmlScopeTags(taskSettings.aiSettings);
     const segments = collectAiXmlScopeSegments(sourceText, taskSettings.aiSettings);
     if (segments.length === 0) {
-        return { task: null, reason: `未找到完整 <${tagName}>...</${tagName}>` };
+        return { task: null, reason: `未找到完整 ${tagNames.map((tagName) => `<${tagName}>...</${tagName}>`).join(' 或 ')}` };
     }
 
     const matches = collectAiMatches(sourceText, settings, taskSettings.aiSettings);
     if (matches.length === 0) {
-        return { task: null, reason: wholeMessage ? '整条消息内未命中 AI 改写规则' : `<${tagName}> 内未命中 AI 改写规则` };
+        return { task: null, reason: wholeMessage ? '整条消息内未命中 AI 改写规则' : `${tagNames.map((tagName) => `<${tagName}>`).join('、')} 内未命中 AI 改写规则` };
     }
     const originalItems = buildRewriteItems(
         sourceText,
@@ -812,7 +812,7 @@ function buildAiRewriteCandidate(payload, options = {}) {
             index,
             branchKey,
             scopeMode: wholeMessage ? 'whole-message' : 'xml',
-            xmlTag: tagName,
+            xmlTag: tagNames.join(','),
             segmentCount: segments.length,
             rawAiMatchCount: matches.length,
             matchedAiRuleCount: countMatchedAiRules(matches),
@@ -947,9 +947,9 @@ export function maybeNotifyAiRewriteReadyFromStreamingText(messageId, text, life
 
     const aiSettings = getAiSettings();
     if (aiSettings.enabled !== true) return;
-    const { wholeMessage, tagName } = getAiXmlScopeTag(aiSettings);
+    const { wholeMessage, tagNames } = getAiXmlScopeTags(aiSettings);
     if (wholeMessage) return;
-    const scanKey = `${index}:${tagName}`;
+    const scanKey = `${index}:${tagNames.join(',')}`;
     const scanState = streamingXmlScanByMessageId.get(scanKey) || {
         checkedLength: 0,
         closeObserved: false,
@@ -963,7 +963,7 @@ export function maybeNotifyAiRewriteReadyFromStreamingText(messageId, text, life
     const scanText = sourceText.slice(scanStart);
     scanState.checkedLength = sourceText.length;
 
-    const endTagRegex = new RegExp(`<\\s*/\\s*${escapeRegExp(tagName)}\\s*>`, 'iu');
+    const endTagRegex = new RegExp(`<\\s*/\\s*(?:${tagNames.map(escapeRegExp).join('|')})\\s*>`, 'iu');
     if (endTagRegex.test(scanText)) scanState.closeObserved = true;
     if (scanState.closeObserved !== true) {
         streamingXmlScanByMessageId.set(scanKey, scanState);
@@ -978,7 +978,8 @@ export function maybeNotifyAiRewriteReadyFromStreamingText(messageId, text, life
         ? resolution.message.mes
         : '';
     const committedScope = extractCurrentAiRewriteScope(committedText, aiSettings);
-    if (!committedScope.ok) {
+    // 外层标签还没闭合时先不冻结：它闭合后区间编号会变，已发出的改写结果就无法定位。
+    if (!committedScope.ok || !committedScope.settled) {
         streamingXmlScanByMessageId.set(scanKey, scanState);
         return;
     }
@@ -987,7 +988,7 @@ export function maybeNotifyAiRewriteReadyFromStreamingText(messageId, text, life
     streamingXmlScanByMessageId.set(scanKey, scanState);
     recordAiRewriteDebug('streaming-xml-end-detected', {
         index,
-        xmlTag: tagName,
+        xmlTag: tagNames.join(','),
         sourceLength: sourceText.length,
         committedSourceLength: committedText.length,
         scanStart,

@@ -159,7 +159,7 @@ function installSettingsControls(t) {
             is() { return false; },
             find() { return chain; },
         };
-        for (const name of ['empty', 'append', 'toggleClass', 'addClass', 'removeClass', 'appendTo', 'prependTo', 'insertAfter', 'trigger']) chain[name] = () => chain;
+        for (const name of ['empty', 'append', 'toggleClass', 'addClass', 'removeClass', 'appendTo', 'prependTo', 'insertAfter', 'trigger', 'remove']) chain[name] = () => chain;
         controls.set(key, chain);
         return chain;
     };
@@ -192,6 +192,23 @@ test('model fetch writes into current settings after another control replaces th
     assert.deepEqual(h.settings.aiRewrite.modelOptions, ['model-a', 'model-b']);
     assert.equal(h.settings.aiRewrite.temperature, 0.35);
     assert.equal(control('#blai-ai-connection-status').text(), '已拉取');
+});
+
+test('the XML scope field stores several body tags and rejects an invalid entry as a whole', t => {
+    const h = harness('普通条目。', { xmlScopeTag: 'content' });
+    const { control, trigger } = installSettingsControls(t);
+    // The rejection toast schedules its own dismissal.
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    bindAiSettingsEvents();
+    trigger('change', '#blai-ai-xml-scope', ' <content>， 正文 story ');
+    assert.equal(h.settings.aiRewrite.xmlScopeTag, 'content,正文,story');
+    assert.equal(control('#blai-ai-xml-scope').val(), '<content>, <正文>, <story>');
+    trigger('change', '#blai-ai-xml-scope', 'content, <a b>');
+    assert.equal(h.settings.aiRewrite.xmlScopeTag, 'content,正文,story');
+    assert.equal(control('#blai-ai-xml-scope').val(), '<content>, <正文>, <story>');
+    trigger('blur', '#blai-ai-xml-scope', '   ');
+    assert.equal(h.settings.aiRewrite.xmlScopeTag, '');
+    assert.equal(control('#blai-ai-xml-scope').val(), '');
 });
 
 const variableOnlyTail = '\n\n<UpdateVariable>\n_.set(\'时间\', \'10:55\');\n</UpdateVariable>\n\n<StatusPlaceHolderImpl/>';

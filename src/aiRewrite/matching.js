@@ -9,62 +9,72 @@ import { splitTextRangeIntoSentences as splitEditableRangeIntoSentences } from '
 import { logger } from '../log.js';
 import { buildSimpleTargetPattern, buildTargetLiteralPattern, resolveProcessorReplacement } from '../rules/engine.js';
 import { advanceRegexLastIndex, compileRegexTarget } from '../rules/regex.js';
-import { collectMvuStatusPlaceholderRanges, normalizeOptionalXmlTagNameInput } from '../scope/model.js';
+import { collectMvuStatusPlaceholderRanges, resolveXmlTagNames } from '../scope/model.js';
 import { getZhVariantCompatOptions, isZhDictionaryReady } from '../zh/dictionary.js';
 import { collectXmlCommentRanges, maskXmlCommentRanges } from './commentProtection.js';
 import { collectScopeRanges } from './planning.js';
 import { collectVariableUpdateRanges, omitVariableUpdates } from '../text/variableUpdates.js';
 
-export function getAiXmlScopeTag(aiSettings) {
-    const tagName = normalizeOptionalXmlTagNameInput(aiSettings?.xmlScopeTag, 'content');
-    return {
-        wholeMessage: tagName === '',
-        tagName,
-        startTag: tagName ? `<${tagName}>` : '',
-        endTag: tagName ? `</${tagName}>` : '',
-    };
+export function getAiXmlScopeTags(aiSettings) {
+    const tagNames = resolveXmlTagNames(aiSettings?.xmlScopeTag, 'content');
+    return { wholeMessage: tagNames.length === 0, tagNames };
 }
 
 export function escapeRegExp(value = '') {
     return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function collectAiXmlScopeSegments(text, aiSettings, { includeEmpty = false } = {}) {
+// 按出现顺序收集各正文标签的完整区间：区间互不重叠，标签嵌套时取外层。
+// settled 为 false 表示某个标签开了头还没闭合，而它后面已经有完整区间；
+// 等它闭合后会把后面的区间包进去，区间编号随之改变。
+function scanAiXmlScope(text, aiSettings, { includeEmpty = false } = {}) {
     const source = String(text || '');
+    const { wholeMessage, tagNames } = getAiXmlScopeTags(aiSettings);
+    if (wholeMessage) {
+        return {
+            settled: true,
+            segments: source.length > 0 ? [{
+                index: 0,
+                start: 0,
+                end: source.length,
+                outerStart: 0,
+                outerEnd: source.length,
+            }] : [],
+        };
+    }
     const commentRanges = [
         ...collectVariableUpdateRanges(source),
         ...(aiSettings?.protectXmlComments === true ? collectXmlCommentRanges(source) : []),
     ].sort((a, b) => a.start - b.start);
     const searchSource = commentRanges.length > 0 ? maskXmlCommentRanges(source, commentRanges) : source;
-    const { wholeMessage, tagName } = getAiXmlScopeTag(aiSettings);
-    if (wholeMessage) {
-        return source.length > 0 ? [{
-            index: 0,
-            start: 0,
-            end: source.length,
-            outerStart: 0,
-            outerEnd: source.length,
-        }] : [];
-    }
-    const escapedTagName = escapeRegExp(tagName);
-    const startRegex = new RegExp(`<\\s*${escapedTagName}(?:\\s+[^<>]*)?\\s*>`, 'giu');
-    const endRegex = new RegExp(`<\\s*/\\s*${escapedTagName}\\s*>`, 'giu');
+    // 每个标签名占一个捕获组，用命中的组号判断是哪个标签。
+    const startRegex = new RegExp(`<\\s*(?:${tagNames.map((tagName) => `(${escapeRegExp(tagName)})`).join('|')})(?:\\s+[^<>]*)?\\s*>`, 'giu');
+    const endRegexes = tagNames.map((tagName) => new RegExp(`<\\s*/\\s*${escapeRegExp(tagName)}\\s*>`, 'giu'));
+    const unclosedTagIndexes = new Set();
     const segments = [];
+    let settled = true;
     let startMatch;
 
-    while ((startMatch = startRegex.exec(searchSource)) !== null) {
+    while (unclosedTagIndexes.size < tagNames.length && (startMatch = startRegex.exec(searchSource)) !== null) {
+        const tagIndex = startMatch.findIndex((group, groupIndex) => groupIndex > 0 && group !== undefined) - 1;
+        if (unclosedTagIndexes.has(tagIndex)) continue;
         const bodyStart = startRegex.lastIndex;
+        const endRegex = endRegexes[tagIndex];
         endRegex.lastIndex = bodyStart;
 
         const endMatch = endRegex.exec(searchSource);
-        const endIndex = endMatch?.index ?? -1;
-        if (endIndex < 0) break;
+        if (!endMatch) {
+            // 这个标签后面不再有闭合标签，其余标签继续找。
+            unclosedTagIndexes.add(tagIndex);
+            continue;
+        }
 
-        if (includeEmpty || endIndex > bodyStart) {
+        if (includeEmpty || endMatch.index > bodyStart) {
+            if (unclosedTagIndexes.size > 0) settled = false;
             segments.push({
                 index: segments.length,
                 start: bodyStart,
-                end: endIndex,
+                end: endMatch.index,
                 outerStart: startMatch.index,
                 outerEnd: endRegex.lastIndex,
             });
@@ -72,7 +82,11 @@ export function collectAiXmlScopeSegments(text, aiSettings, { includeEmpty = fal
         startRegex.lastIndex = endRegex.lastIndex;
     }
 
-    return segments;
+    return { segments, settled };
+}
+
+export function collectAiXmlScopeSegments(text, aiSettings, options = {}) {
+    return scanAiXmlScope(text, aiSettings, options).segments;
 }
 
 export function getAiXmlScopedRequestText(text, aiSettings) {
@@ -641,13 +655,14 @@ export function countMatchedAiRules(matches = []) {
 
 export function extractCurrentAiRewriteScope(text, aiSettings) {
     const source = String(text || '');
-    const segments = collectAiXmlScopeSegments(source, aiSettings);
+    const { segments, settled } = scanAiXmlScope(source, aiSettings);
     if (segments.length === 0) {
-        return { ok: false, text: '', tailLength: source.length, reason: 'content-scope-missing' };
+        return { ok: false, settled, text: '', tailLength: source.length, reason: 'content-scope-missing' };
     }
     const scopedText = getAiXmlScopedRequestText(source, aiSettings);
     return {
         ok: true,
+        settled,
         text: scopedText,
         tailLength: Math.max(0, source.length - scopedText.length),
         reason: '',

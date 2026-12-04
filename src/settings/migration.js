@@ -10,7 +10,7 @@ import { logger } from '../log.js';
 import { cleanupInvalidPresetBindings } from '../presets/bindings.js';
 import { buildPresetEntry, getCurrentPresetAiRewriteSettings, getPresetAiRewriteSettings, getPresetRules } from '../presets/model.js';
 import { normalizeRuleActivationSafety } from '../rules/model.js';
-import { mergeScopeTagsWithBuiltins, normalizeOptionalXmlTagNameInput, normalizeScopeTagBuiltinDismissedList, normalizeScopeTagCollapsedGroupList, normalizeScopeTagGroupList } from '../scope/model.js';
+import { mergeScopeTagsWithBuiltins, normalizeOptionalXmlTagListInput, normalizeScopeTagBuiltinDismissedList, normalizeScopeTagCollapsedGroupList, normalizeScopeTagGroupList } from '../scope/model.js';
 import { normalizeZhVariantSettings, restoreZhDictionaryPackageFromCache } from '../zh/dictionary.js';
 
 const { extension_settings } = extensionsModule;
@@ -39,7 +39,7 @@ function normalizeAiApiPresetEntry(value) {
             ? [...new Set(value.modelOptions.map((model) => String(model || '').trim()).filter(Boolean))]
             : [],
         ...normalizeAiSamplingSettings(value),
-        xmlScopeTag: normalizeOptionalXmlTagNameInput(value.xmlScopeTag, defaultAiRewriteSettings.xmlScopeTag),
+        xmlScopeTag: normalizeOptionalXmlTagListInput(value.xmlScopeTag, defaultAiRewriteSettings.xmlScopeTag),
     };
 }
 
@@ -100,7 +100,7 @@ function normalizeAiRewriteSettings(settings) {
         : normalizedMaxItems;
     next.maxItemsDefault20Applied = true;
     next.maxContextChars = Number.isFinite(Number(next.maxContextChars)) ? Math.min(Math.max(Math.round(Number(next.maxContextChars)), 1000), 60000) : defaultAiRewriteSettings.maxContextChars;
-    next.xmlScopeTag = normalizeOptionalXmlTagNameInput(next.xmlScopeTag, defaultAiRewriteSettings.xmlScopeTag);
+    next.xmlScopeTag = normalizeOptionalXmlTagListInput(next.xmlScopeTag, defaultAiRewriteSettings.xmlScopeTag);
     next.protectXmlComments = next.protectXmlComments === true;
     settings.aiRewrite = next;
 }

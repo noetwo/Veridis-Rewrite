@@ -4,7 +4,7 @@ import { getAppContext } from '../host/appContext.js';
 import { deepCleanRuntimeState } from './state.js';
 import { logger } from '../log.js';
 import { getSillyTavernContextSnapshot } from '../host/context.js';
-import { normalizeOptionalXmlTagNameInput } from '../scope/model.js';
+import { normalizeOptionalXmlTagListInput } from '../scope/model.js';
 import { getZhVariantCompatOptions, isZhDictionaryRuntimeReady } from '../zh/dictionary.js';
 import { readDeepCleanContentItems } from './contentItems.js';
 import { loadDeepCleanResourceInventory } from './inventory.js';
@@ -266,7 +266,7 @@ function frozenRunInput(selection, settings) {
             zhVariantCompatEnabled: settings.zhVariantCompatEnabled === true,
             zhVariantCompatOptions: structuredClone(getZhVariantCompatOptions(settings)),
             zhVariantDictionaryReady: isZhDictionaryRuntimeReady(),
-            aiXmlScopeTag: normalizeOptionalXmlTagNameInput(settings.aiRewrite?.xmlScopeTag, 'content'),
+            aiXmlScopeTag: normalizeOptionalXmlTagListInput(settings.aiRewrite?.xmlScopeTag, 'content'),
             aiProtectXmlComments: settings.aiRewrite?.protectXmlComments === true,
         },
     });

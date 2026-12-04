@@ -159,9 +159,9 @@
                                             </label>
                                             <label class="blai-ai-control blai-ai-xml-control">
                                                 <span class="blai-ai-control-label">XML 处理触发范围</span>
-                                                <input type="text" id="blai-ai-xml-scope" class="blai-input" placeholder="留空则在消息结束后处理整条回复">
+                                                <input type="text" id="blai-ai-xml-scope" class="blai-input" placeholder="可填多个，如 content, 正文；留空则在消息结束后处理整条回复">
                                                 <span class="blai-ai-helper-row">
-                                                <small>指定标签闭合后即刻触发改写，无需等待整段回复完成；留空则在消息结束后净化全文。</small>
+                                                <small>可填多个标签，用逗号或空格分隔。任一标签闭合后即刻触发改写，无需等待整段回复完成；此时尚未闭合的标签块不会自动改写。留空则在消息结束后净化全文。</small>
                                                 </span>
                                             </label>
                                             <button id="blai-ai-generation-open" type="button" class="blai-ai-generation-open" aria-haspopup="dialog" aria-controls="blai-ai-generation-modal" aria-expanded="false">

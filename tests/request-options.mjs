@@ -60,7 +60,7 @@ test('manual and automatic task snapshots freeze connection options without chan
 test('API preset migration preserves both fields and gives old presets blank defaults', () => {
     const source = readFileSync(new URL('../src/settings/migration.js', import.meta.url), 'utf8');
     const block = source.slice(source.indexOf('function normalizeAiApiPresetEntry'), source.indexOf('function normalizeAiApiPresets'));
-    const context = vm.createContext({ normalizeAiSamplingSettings: () => ({}), normalizeOptionalXmlTagNameInput: x => x,
+    const context = vm.createContext({ normalizeAiSamplingSettings: () => ({}), normalizeOptionalXmlTagListInput: x => x,
         defaultAiRewriteSettings, fixture: { additionalParameters: '{"reasoning_effort":"none"}', excludedParameters: 'top_k', streamingEnabled: true } });
     vm.runInContext(block + '\nresult = normalizeAiApiPresetEntry(fixture); old = normalizeAiApiPresetEntry({});', context);
     assert.equal(context.result.additionalParameters, context.fixture.additionalParameters);

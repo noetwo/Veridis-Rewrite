@@ -5,7 +5,7 @@ import { defaultAiRewriteSettings, extensionName, normalizeAiSamplingSettings } 
 import { getAppContext } from '../host/appContext.js';
 import { markRulesDataDirty } from '../rules/state.js';
 import { logger } from '../log.js';
-import { normalizeOptionalXmlTagNameInput, parseScopeTagInput } from '../scope/model.js';
+import { normalizeOptionalXmlTagListInput, parseXmlTagListInput, resolveXmlTagNames } from '../scope/model.js';
 import { showToast } from '../ui/notifications.js';
 import { injectDiffButtons } from '../diff/view.js';
 import { parseAiRequestOptions } from './requestOptions.js';
@@ -26,7 +26,7 @@ export function bindAiSettingsEvents() {
                 ? { ...currentAiSettings.apiPresets }
                 : {},
         };
-        settings.aiRewrite.xmlScopeTag = normalizeOptionalXmlTagNameInput(settings.aiRewrite.xmlScopeTag, defaultAiRewriteSettings.xmlScopeTag);
+        settings.aiRewrite.xmlScopeTag = normalizeOptionalXmlTagListInput(settings.aiRewrite.xmlScopeTag, defaultAiRewriteSettings.xmlScopeTag);
         settings.aiRewrite.activeApiPreset = String(settings.aiRewrite.activeApiPreset || '').trim();
         if (!Object.prototype.hasOwnProperty.call(settings.aiRewrite.apiPresets, settings.aiRewrite.activeApiPreset)) {
             settings.aiRewrite.activeApiPreset = '';
@@ -123,7 +123,7 @@ export function bindAiSettingsEvents() {
         streamingEnabled: value.streamingEnabled === true,
         modelOptions: normalizeAiModelOptions(value.modelOptions),
         ...normalizeAiSamplingSettings(value),
-        xmlScopeTag: normalizeOptionalXmlTagNameInput(value.xmlScopeTag, defaultAiRewriteSettings.xmlScopeTag),
+        xmlScopeTag: normalizeOptionalXmlTagListInput(value.xmlScopeTag, defaultAiRewriteSettings.xmlScopeTag),
     });
     const getCurrentAiApiPresetSnapshot = (aiSettings = ensureAiRewriteSettings()) => normalizeAiApiPresetSnapshot(aiSettings);
     const isActiveAiApiPresetDirty = (aiSettings) => {
@@ -254,9 +254,9 @@ export function bindAiSettingsEvents() {
         $('#blai-ai-auto-trigger-enabled').prop('checked', aiSettings.autoTriggerEnabled === true);
         $('#blai-ai-streaming-enabled').prop('checked', aiSettings.streamingEnabled === true);
         $('#blai-ai-protect-comments').prop('checked', aiSettings.protectXmlComments === true);
-        const xmlScopeTag = normalizeOptionalXmlTagNameInput(aiSettings.xmlScopeTag, defaultAiRewriteSettings.xmlScopeTag);
+        const xmlScopeTags = resolveXmlTagNames(aiSettings.xmlScopeTag, defaultAiRewriteSettings.xmlScopeTag);
         setValueIfNotFocused('#blai-ai-base-url', aiSettings.baseUrl || '');
-        setValueIfNotFocused('#blai-ai-xml-scope', xmlScopeTag ? `<${xmlScopeTag}>` : '');
+        setValueIfNotFocused('#blai-ai-xml-scope', xmlScopeTags.map((tagName) => `<${tagName}>`).join(', '));
         setValueIfNotFocused('#blai-ai-api-key', aiSettings.apiKey || '');
         setValueIfNotFocused('#blai-ai-excluded-parameters', aiSettings.excludedParameters || '');
         setValueIfNotFocused('#blai-ai-additional-parameters', aiSettings.additionalParameters || '');
@@ -416,13 +416,13 @@ export function bindAiSettingsEvents() {
             updateAiRewriteSetting('xmlScopeTag', '');
             return;
         }
-        const parsed = parseScopeTagInput(rawValue);
+        const parsed = parseXmlTagListInput(rawValue);
         if (!parsed.ok) {
             showToast(`AI XML 标签无效：${parsed.error?.message || '请填写标签名'}`);
             syncAiRewriteSettingsUI();
             return;
         }
-        updateAiRewriteSetting('xmlScopeTag', parsed.value.tagName);
+        updateAiRewriteSetting('xmlScopeTag', parsed.value.storedValue);
     });
 
     $(document).off('input change', '#blai-ai-api-key').on('input change', '#blai-ai-api-key', function() {

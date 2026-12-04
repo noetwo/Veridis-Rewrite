@@ -132,17 +132,67 @@ export function parseScopeTagInput(input) {
     };
 }
 
-export function normalizeXmlTagNameInput(input, fallbackTagName = 'content') {
-    const parsed = parseScopeTagInput(input);
-    if (parsed.ok) return parsed.value.tagName;
+// AI 正文标签可以填多个，保存为逗号连接的标签名（如 "content,正文"）；空字符串表示整条消息。
+const XML_TAG_LIST_JOINER = ',';
+const XML_TAG_LIST_SEPARATOR_PATTERN = /[,，、;；|\r\n]+/u;
 
-    const fallback = parseScopeTagInput(fallbackTagName);
-    return fallback.ok ? fallback.value.tagName : 'content';
+// 逗号、顿号、分号、竖线、空白都算分隔，也可以直接连写 <a><b>；每项 // 之后的备注忽略。
+function splitXmlTagListInput(input) {
+    return String(input ?? '')
+        .split(XML_TAG_LIST_SEPARATOR_PATTERN)
+        .flatMap((piece) => {
+            const labelIndex = piece.indexOf(SCOPE_TAG_LABEL_SEPARATOR);
+            const tagPart = labelIndex >= 0 ? piece.slice(0, labelIndex) : piece;
+            return tagPart.replace(/>\s*</g, '> <').trim().split(/\s+/u);
+        })
+        .filter(Boolean);
 }
 
-export function normalizeOptionalXmlTagNameInput(input, fallbackTagName = 'content') {
-    if (typeof input === 'string' && input.trim() === '') return '';
-    return normalizeXmlTagNameInput(input, fallbackTagName);
+// 返回去重后的标签名，以及第一个无效项（没有则为 null）。
+function collectXmlTagNames(input) {
+    const tagNames = [];
+    const seen = new Set();
+    let invalid = null;
+    for (const token of splitXmlTagListInput(input)) {
+        const parsed = parseScopeTagInput(token);
+        if (!parsed.ok) {
+            invalid ??= { token, message: parsed.error.message };
+            continue;
+        }
+        // 标签匹配不区分大小写，大小写不同的同名标签只留一个。
+        const key = parsed.value.tagName.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        tagNames.push(parsed.value.tagName);
+    }
+    return { tagNames, invalid };
+}
+
+// 严格解析用户输入：任何一项无效就整体报错。
+export function parseXmlTagListInput(input) {
+    const { tagNames, invalid } = collectXmlTagNames(input);
+    if (invalid) {
+        return { ok: false, error: { message: `“${invalid.token}”无效：${invalid.message}` } };
+    }
+    if (tagNames.length === 0) {
+        return { ok: false, error: { message: '请输入标签名，例如 content；多个标签用逗号或空格分隔。' } };
+    }
+    return { ok: true, value: { tagNames, storedValue: tagNames.join(XML_TAG_LIST_JOINER) } };
+}
+
+// 宽松解析已保存的值：跳过无效项；一项都不可用时退回默认标签；空字符串返回空数组。
+export function resolveXmlTagNames(input, fallbackTagName = 'content') {
+    const source = Array.isArray(input) ? input.join(XML_TAG_LIST_JOINER) : input;
+    if (typeof source === 'string' && source.trim() === '') return [];
+    const { tagNames } = collectXmlTagNames(source);
+    if (tagNames.length > 0) return tagNames;
+
+    const fallback = parseScopeTagInput(fallbackTagName);
+    return [fallback.ok ? fallback.value.tagName : 'content'];
+}
+
+export function normalizeOptionalXmlTagListInput(input, fallbackTagName = 'content') {
+    return resolveXmlTagNames(input, fallbackTagName).join(XML_TAG_LIST_JOINER);
 }
 
 function normalizeScopeTagLabel(label) {
