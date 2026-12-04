@@ -72,7 +72,8 @@ const bodies = (text, xmlScopeTag) => collectAiXmlScopeSegments(text, { xmlScope
 
 test('正文标签输入接受多种分隔写法，并去掉重复项', () => {
     for (const input of ['<content>, <正文>', 'content 正文', 'content，正文', 'content、正文', 'content;正文', 'content；正文',
-        'content|正文', '<content><正文>', 'content\n正文', ' <content> ,, 正文 , ']) {
+        'content|正文', '<content><正文>', 'content\n正文', ' <content> ,, 正文 , ',
+        '<content>/<正文>', 'content/正文', 'content & 正文', 'content+正文']) {
         const parsed = parseXmlTagListInput(input);
         assert.equal(parsed.ok, true, input);
         assert.deepEqual(parsed.value.tagNames, ['content', '正文'], input);
@@ -83,12 +84,23 @@ test('正文标签输入接受多种分隔写法，并去掉重复项', () => {
     assert.deepEqual(parseXmlTagListInput('content').value, { tagNames: ['content'], storedValue: 'content' });
 });
 
+test('全角括号、闭合标签、省略号和括号内多余空格都按标签名理解', () => {
+    for (const input of ['《content》《正文》', '＜content＞，＜正文＞', '<content></content> <正文></正文>',
+        '</content>, </正文>', '< content > < 正文 >', '< / content >、《正文》',
+        '<content>...</content>, <正文> … </正文>']) {
+        const parsed = parseXmlTagListInput(input);
+        assert.equal(parsed.ok, true, input);
+        assert.deepEqual(parsed.value.tagNames, ['content', '正文'], input);
+    }
+});
+
 test('正文标签输入里有一项无效就整体拒绝', () => {
     const invalid = parseXmlTagListInput('content, <a b>');
     assert.equal(invalid.ok, false);
     assert.match(invalid.error.message, /“<a”无效/u);
-    assert.equal(parseXmlTagListInput('content, </正文>').ok, false);
-    assert.equal(parseXmlTagListInput(' , ; ').ok, false);
+    for (const input of ['content, <br/>', 'content, <a', 'content, -x', 'content, <a=b>', ' , ; ']) {
+        assert.equal(parseXmlTagListInput(input).ok, false, input);
+    }
 });
 
 test('已保存的正文标签：旧的单标签照常使用，无效项被跳过', () => {

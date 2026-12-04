@@ -159,7 +159,7 @@ function installSettingsControls(t) {
             is() { return false; },
             find() { return chain; },
         };
-        for (const name of ['empty', 'append', 'toggleClass', 'addClass', 'removeClass', 'appendTo', 'prependTo', 'insertAfter', 'trigger', 'remove']) chain[name] = () => chain;
+        for (const name of ['empty', 'append', 'toggleClass', 'addClass', 'removeClass', 'appendTo', 'prependTo', 'insertAfter', 'trigger']) chain[name] = () => chain;
         controls.set(key, chain);
         return chain;
     };
@@ -194,21 +194,38 @@ test('model fetch writes into current settings after another control replaces th
     assert.equal(control('#blai-ai-connection-status').text(), '已拉取');
 });
 
-test('the XML scope field stores several body tags and rejects an invalid entry as a whole', t => {
+test('the XML scope field stores several body tags and keeps a rejected entry visible with its reason', t => {
     const h = harness('普通条目。', { xmlScopeTag: 'content' });
     const { control, trigger } = installSettingsControls(t);
-    // The rejection toast schedules its own dismissal.
-    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const field = control('#blai-ai-xml-scope'), error = control('#blai-ai-xml-scope-error');
     bindAiSettingsEvents();
     trigger('change', '#blai-ai-xml-scope', ' <content>， 正文 story ');
     assert.equal(h.settings.aiRewrite.xmlScopeTag, 'content,正文,story');
-    assert.equal(control('#blai-ai-xml-scope').val(), '<content>, <正文>, <story>');
+    assert.equal(field.val(), '<content>, <正文>, <story>');
+    assert.equal(error.prop('hidden'), true);
+
+    // A rejected entry stays in the field with its reason; the saved tags are untouched.
     trigger('change', '#blai-ai-xml-scope', 'content, <a b>');
     assert.equal(h.settings.aiRewrite.xmlScopeTag, 'content,正文,story');
-    assert.equal(control('#blai-ai-xml-scope').val(), '<content>, <正文>, <story>');
+    assert.equal(field.val(), 'content, <a b>');
+    assert.equal(field.attr('aria-invalid'), 'true');
+    assert.equal(error.prop('hidden'), false);
+    assert.match(error.text(), /^没有保存，仍在使用原来的设置。“<a”无效/u);
+    // Unrelated setting updates must not silently replace the rejected entry.
+    trigger('input', '#blai-ai-temperature', '0.4');
+    assert.equal(field.val(), 'content, <a b>');
+    assert.equal(error.prop('hidden'), false);
+
+    trigger('blur', '#blai-ai-xml-scope', '《content》/</正文>');
+    assert.equal(h.settings.aiRewrite.xmlScopeTag, 'content,正文');
+    assert.equal(field.val(), '<content>, <正文>');
+    assert.equal(field.attr('aria-invalid'), 'false');
+    assert.equal(error.prop('hidden'), true);
+    assert.equal(error.text(), '');
+
     trigger('blur', '#blai-ai-xml-scope', '   ');
     assert.equal(h.settings.aiRewrite.xmlScopeTag, '');
-    assert.equal(control('#blai-ai-xml-scope').val(), '');
+    assert.equal(field.val(), '');
 });
 
 const variableOnlyTail = '\n\n<UpdateVariable>\n_.set(\'时间\', \'10:55\');\n</UpdateVariable>\n\n<StatusPlaceHolderImpl/>';

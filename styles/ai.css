@@ -539,6 +539,10 @@ body #toast-container > .blai-ai-rewrite-toast.blai-ai-rewrite-progress-toast > 
     line-height: 1.45 !important;
 }
 
+#blai-purifier-popup.blai-app-shell .blai-ai-control > .blai-ai-warning {
+    margin: 0 !important;
+}
+
 #blai-purifier-popup.blai-app-shell .blai-ai-prompt-input {
     width: 100% !important;
     min-height: 184px !important;

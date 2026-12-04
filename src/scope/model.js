@@ -136,14 +136,22 @@ export function parseScopeTagInput(input) {
 const XML_TAG_LIST_JOINER = ',';
 const XML_TAG_LIST_SEPARATOR_PATTERN = /[,，、;；|\r\n]+/u;
 
-// 逗号、顿号、分号、竖线、空白都算分隔，也可以直接连写 <a><b>；每项 // 之后的备注忽略。
+// 逗号、顿号、分号、竖线、斜杠、&、+、空白都算分隔，也可以直接连写 <a><b>；每项 // 之后的备注忽略。
+// 输入法打出的全角括号《》＜＞按尖括号算，闭合标签 </a> 按 <a> 算，<a>...</a> 中间的省略号忽略。
 function splitXmlTagListInput(input) {
     return String(input ?? '')
+        .replace(/[《＜]/gu, '<')
+        .replace(/[》＞]/gu, '>')
+        .replace(/\.{2,}|…/gu, ' ')
         .split(XML_TAG_LIST_SEPARATOR_PATTERN)
         .flatMap((piece) => {
             const labelIndex = piece.indexOf(SCOPE_TAG_LABEL_SEPARATOR);
             const tagPart = labelIndex >= 0 ? piece.slice(0, labelIndex) : piece;
-            return tagPart.replace(/>\s*</g, '> <').trim().split(/\s+/u);
+            return tagPart
+                .replace(/<\s*\/?\s*/g, '<')
+                .replace(/\s+>/g, '>')
+                .replace(/></g, '> <')
+                .split(/[\s/&+]+/u);
         })
         .filter(Boolean);
 }

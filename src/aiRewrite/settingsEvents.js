@@ -15,6 +15,8 @@ let aiResponsiveLayoutBinding = null;
 export function bindAiSettingsEvents() {
     const { extension_settings, saveSettingsDebounced } = getAppContext();
     const settings = extension_settings[extensionName];
+    // XML 范围输入框里的内容没通过校验时的说明；非空表示输入框显示的不是已保存的值。
+    let xmlScopeInputError = '';
     const ensureAiRewriteSettings = () => {
         const currentAiSettings = settings.aiRewrite && typeof settings.aiRewrite === 'object'
             ? settings.aiRewrite
@@ -198,6 +200,7 @@ export function bindAiSettingsEvents() {
         const preset = aiSettings.apiPresets?.[name];
         if (!preset) return false;
         Object.assign(aiSettings, normalizeAiApiPresetSnapshot(preset), { activeApiPreset: name });
+        xmlScopeInputError = '';
         saveSettingsDebounced();
         syncAiRewriteSettingsUI();
         resetAiApiCheckState();
@@ -256,7 +259,10 @@ export function bindAiSettingsEvents() {
         $('#blai-ai-protect-comments').prop('checked', aiSettings.protectXmlComments === true);
         const xmlScopeTags = resolveXmlTagNames(aiSettings.xmlScopeTag, defaultAiRewriteSettings.xmlScopeTag);
         setValueIfNotFocused('#blai-ai-base-url', aiSettings.baseUrl || '');
-        setValueIfNotFocused('#blai-ai-xml-scope', xmlScopeTags.map((tagName) => `<${tagName}>`).join(', '));
+        // 输入框里是没通过校验的内容时不回填已保存的值，否则看不出刚才的输入没有保存。
+        if (!xmlScopeInputError) setValueIfNotFocused('#blai-ai-xml-scope', xmlScopeTags.map((tagName) => `<${tagName}>`).join(', '));
+        $('#blai-ai-xml-scope').toggleClass('blai-invalid', Boolean(xmlScopeInputError)).attr('aria-invalid', String(Boolean(xmlScopeInputError)));
+        $('#blai-ai-xml-scope-error').text(xmlScopeInputError).prop('hidden', !xmlScopeInputError);
         setValueIfNotFocused('#blai-ai-api-key', aiSettings.apiKey || '');
         setValueIfNotFocused('#blai-ai-excluded-parameters', aiSettings.excludedParameters || '');
         setValueIfNotFocused('#blai-ai-additional-parameters', aiSettings.additionalParameters || '');
@@ -412,16 +418,13 @@ export function bindAiSettingsEvents() {
 
     $(document).off('change blur', '#blai-ai-xml-scope').on('change blur', '#blai-ai-xml-scope', function() {
         const rawValue = String($(this).val() || '').trim();
-        if (!rawValue) {
-            updateAiRewriteSetting('xmlScopeTag', '');
-            return;
-        }
-        const parsed = parseXmlTagListInput(rawValue);
+        const parsed = rawValue ? parseXmlTagListInput(rawValue) : { ok: true, value: { storedValue: '' } };
         if (!parsed.ok) {
-            showToast(`AI XML 标签无效：${parsed.error?.message || '请填写标签名'}`);
+            xmlScopeInputError = `没有保存，仍在使用原来的设置。${parsed.error?.message || '请填写标签名'}`;
             syncAiRewriteSettingsUI();
             return;
         }
+        xmlScopeInputError = '';
         updateAiRewriteSetting('xmlScopeTag', parsed.value.storedValue);
     });
 
