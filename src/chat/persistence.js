@@ -1,10 +1,11 @@
 /** Owns queued host chat persistence, not message transformation. */
 import { getAppContext } from '../host/appContext.js';
 import { logger } from '../log.js';
-import { getSillyTavernContextSnapshot } from '../host/context.js';
+import { getCurrentChatIdentity, getSillyTavernContextSnapshot } from '../host/context.js';
 import { isTauriTavernHost } from '../integrations/tauriTavern.js';
 
 let chatSaveTimer = null;
+let pendingChat = null;
 let activeSaves = 0;
 let chatSaveFailureNotified = false;
 
@@ -34,6 +35,7 @@ function notifyChatSaveFailure(error) {
 export async function saveCurrentChatNow() {
     clearTimeout(chatSaveTimer);
     chatSaveTimer = null;
+    pendingChat = null;
     activeSaves++;
     try {
         const saveChat = getPreferredSaveChatFunction();
@@ -48,9 +50,14 @@ export async function saveCurrentChatNow() {
 }
 
 export function queueIncrementalChatSave() {
-    if (chatSaveTimer !== null) return;
+    const id = getCurrentChatIdentity();
+    if (chatSaveTimer !== null && id === pendingChat) return;
+    clearTimeout(chatSaveTimer);
+    pendingChat = id;
     chatSaveTimer = setTimeout(() => {
         chatSaveTimer = null;
+        pendingChat = null;
+        if (id !== getCurrentChatIdentity()) return;
         if (activeSaves) queueIncrementalChatSave();
         else saveCurrentChatNow();
     }, 600);

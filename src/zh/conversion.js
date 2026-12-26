@@ -77,7 +77,7 @@ function convertByEntries(value, entries = []) {
 
     while (cursor < source.length) {
         let matched = null;
-        const candidates = entries?.byFirstChar?.get(source[cursor]) || entryList;
+        const candidates = entries?.byFirstChar ? entries.byFirstChar.get(source[cursor]) ?? [] : entryList;
         for (const entry of candidates) {
             if (source.startsWith(entry.source, cursor)) {
                 matched = entry;
@@ -130,18 +130,14 @@ function buildCharVariantPattern(value, options = {}) {
     }).join('');
 }
 
-export function buildChineseVariantPattern(value, options = {}) {
+export function buildChineseVariantPattern(value, options = {}, variants = getChineseTextVariants(value, options)) {
     const source = String(value ?? '');
     if (!source) return '';
     if (!zhRuntimeState.zhVariantDictionary?.ready) return escapeRegExpLiteral(source);
 
     const variantPatterns = uniqueValues(
-        getChineseTextVariants(source, options).map((variant) => buildCharVariantPattern(variant, options))
+        variants.map((variant) => buildCharVariantPattern(variant, options))
     );
     if (variantPatterns.length <= 1) return variantPatterns[0] || escapeRegExpLiteral(source);
     return `(?:${variantPatterns.join('|')})`;
-}
-
-export function getChineseTextVariantLengths(value, options = {}) {
-    return uniqueValues(getChineseTextVariants(value, options).map((variant) => String(variant).length));
 }

@@ -1,7 +1,6 @@
 export {
     cancelAiRewriteTask,
     getActiveAiRewriteBranchKeyForMessage,
-    handleAiRewriteGenerationStarted,
     hasInvalidAiRewriteTarget,
     isLiveAiRewriteTargetMessage,
     markAiRewriteFinalCleanseReady,
@@ -9,11 +8,7 @@ export {
     requestManualAiRewriteForMessage,
     resetAiRewriteRuntimeState,
     runAiRewriteForMessageNow,
-    scheduleAiRewriteForMessage,
-    validateAiRewriteMessageTarget,
 } from './runtime.js';
-
-export { validateAiRewriteFinalization } from './task.js';
 
 export {
     clearAiRewriteDebugLog,

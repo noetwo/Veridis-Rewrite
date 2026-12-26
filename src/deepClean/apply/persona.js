@@ -28,31 +28,46 @@ export async function applyPersonaUnit(fetchImpl, context, changes) {
         throw new Error('Deep Clean live Persona owner is unavailable');
     }
 
-    for (const change of changes) {
-        const personaKey = change.locator.personaKey;
-        const descriptor = descriptions[personaKey];
-        if (!isRecord(descriptor) || descriptor.description !== change.originalText) {
-            throw new Error(`Deep Clean Persona changed after Freeze: ${personaKey}`);
+    const operations = [];
+    const update = (path, previous, value) => {
+        if (previous !== undefined) operations.push({ op: 'test', path, value: previous });
+        operations.push({ op: 'replace', path, value });
+    };
+    if (typeof settings.user_avatar === 'string') operations.push({ op: 'test', path: '/user_avatar', value: settings.user_avatar });
+    for (const { locator, originalText, reviewedText } of changes) {
+        const key = locator.personaKey;
+        const descriptor = descriptions[key];
+        const live = livePowerUser.persona_descriptions[key];
+        if (!isRecord(descriptor) || descriptor.description !== originalText
+            || (live && live.description !== originalText)) {
+            throw new Error('人设在扫描后已变化，请重新扫描。');
         }
-        descriptor.description = change.reviewedText;
-        if (settings.user_avatar === personaKey) powerUser.persona_description = change.reviewedText;
+        const pointer = key.replaceAll('~', '~0').replaceAll('/', '~1');
+        update('/power_user/persona_descriptions/' + pointer + '/description', originalText, reviewedText);
+        descriptor.description = reviewedText;
+        if (settings.user_avatar === key) {
+            update('/power_user/persona_description', powerUser.persona_description, reviewedText);
+            powerUser.persona_description = reviewedText;
+        }
     }
 
-    const saved = await postJson(
-        fetchImpl,
-        context,
-        '/api/settings/save',
-        settings,
-        'Deep Clean Persona settings save failed',
-    );
+    // Luker supports atomic JSON Patch tests. Other hosts keep their settings-save contract.
+    const patch = typeof context.renderLukerTabs === 'function';
+    const saved = await postJson(fetchImpl, context, patch ? '/api/settings/patch' : '/api/settings/save',
+        patch ? { operations } : settings, 'Deep Clean Persona settings save failed');
     if (saved?.result !== 'ok') throw new Error('Deep Clean Persona settings save was not confirmed');
 
-    const currentPersonaIdentity = getDeepCleanHostOwnershipSnapshot().currentPersonaIdentity;
-    for (const change of changes) {
-        const personaKey = change.locator.personaKey;
-        const liveDescriptor = livePowerUser.persona_descriptions[personaKey];
-        if (isRecord(liveDescriptor)) liveDescriptor.description = change.reviewedText;
-        else livePowerUser.persona_descriptions[personaKey] = cloneJson(descriptions[personaKey]);
-        if (currentPersonaIdentity === personaKey) livePowerUser.persona_description = change.reviewedText;
+    const current = getDeepCleanHostOwnershipSnapshot().currentPersonaIdentity;
+    const owner = getSillyTavernContextSnapshot().powerUserSettings;
+    if (owner !== livePowerUser) throw new Error('保存期间人设设置已重新加载，请检查当前人设。');
+    for (const { locator, originalText, reviewedText } of changes) {
+        const key = locator.personaKey;
+        const live = owner.persona_descriptions[key];
+        if (live && live.description !== originalText && live.description !== reviewedText) {
+            throw new Error('人设已保存，保留了保存期间的新编辑。');
+        }
+        if (live) live.description = reviewedText;
+        else owner.persona_descriptions[key] = cloneJson(descriptions[key]);
+        if (current === key && owner.persona_description === originalText) owner.persona_description = reviewedText;
     }
 }

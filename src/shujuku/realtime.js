@@ -129,7 +129,7 @@ function readSheetReplaceOwnedRows(operation) {
     return ownedRows;
 }
 
-function reduceFinalOwnedRowsFromEntries(entries, messageIndex, rows, includeSheetReplace) {
+function reduceFinalOwnedRowsFromEntries(entries, messageIndex, rows) {
     for (const entry of entries) {
         if (!entry || entry.targetMessageIndex !== messageIndex || !Array.isArray(entry.operations)) {
             rows.clear();
@@ -146,7 +146,7 @@ function reduceFinalOwnedRowsFromEntries(entries, messageIndex, rows, includeShe
                 continue;
             }
 
-            if (includeSheetReplace && operation?.kind === 'sheet_replace') {
+            if (operation?.kind === 'sheet_replace') {
                 const replacementRows = readSheetReplaceOwnedRows(operation);
                 if (!replacementRows) {
                     rows.clear();
@@ -174,16 +174,6 @@ function reduceFinalOwnedRowsFromEntries(entries, messageIndex, rows, includeShe
     }
 
     return rows;
-}
-
-function collectFinalRowUpsertsFromEntries(entries, messageIndex) {
-    const rows = reduceFinalOwnedRowsFromEntries(entries, messageIndex, new Map(), false);
-
-    return [...rows.values()];
-}
-
-function collectFinalRowUpserts(frame, messageIndex) {
-    return collectFinalRowUpsertsFromEntries(frame.logEntries, messageIndex);
 }
 
 function findUniqueRowIndex(content, rowId) {
@@ -245,12 +235,6 @@ function collectShujukuCellTargetsFromOperations(operations, tableData) {
         }
     }
     return targets;
-}
-
-export function collectShujukuCellTargets(message, messageIndex, tableData) {
-    const frame = readCurrentV2Frame(message);
-    if (!frame) return [];
-    return collectShujukuCellTargetsFromOperations(collectFinalRowUpserts(frame, messageIndex), tableData);
 }
 
 function readFrameHeadRevision(frame) {
@@ -352,7 +336,7 @@ function collectPostArmShujukuCellTargets(pending, chat, tableData) {
                 if (operation.kind === 'row_upsert') diagnostics.rowUpsertCount++;
             }
         }
-        reduceFinalOwnedRowsFromEntries(newEntries, boundary.messageIndex, rows, true);
+        reduceFinalOwnedRowsFromEntries(newEntries, boundary.messageIndex, rows);
     }
 
     const operations = [...rows.values()];
@@ -573,49 +557,4 @@ export function registerShujukuTableUpdateCallback() {
 export function clearPendingShujukuRewrite() {
     pendingShujukuRewrite = null;
     shujukuRewriteEpoch++;
-}
-
-export async function rewriteLatestMessageShujukuCells(messageIndex) {
-    const { chat } = getAppContext();
-    if (!Array.isArray(chat) || !Number.isInteger(messageIndex)) return 0;
-    const message = getCurrentLatestAssistantMessage(messageIndex, chat[messageIndex]);
-    if (!message) return 0;
-
-    const api = getShujukuApi();
-    if (!api) return 0;
-
-    try {
-        const targets = collectShujukuCellTargets(message, messageIndex, api.exportTableAsJson());
-        if (targets.length === 0) {
-            recordAiRewriteDebug('shujuku-program-check', {
-                source: 'shujuku-direct',
-                messageId: messageIndex,
-                targetCount: 0,
-                changedCount: 0,
-                result: 'no-targets',
-            });
-            return 0;
-        }
-        const changedCount = await rewriteEligibleShujukuCells(api, targets, messageIndex, message);
-        if (changedCount > 0) {
-            recordAiRewriteDebug('shujuku-program-commit', {
-                source: 'shujuku-direct',
-                messageId: messageIndex,
-                targetCount: targets.length,
-                changedCount,
-            });
-        } else {
-            recordAiRewriteDebug('shujuku-program-check', {
-                source: 'shujuku-direct',
-                messageId: messageIndex,
-                targetCount: targets.length,
-                changedCount: 0,
-                result: 'no-changes',
-            });
-        }
-        return changedCount;
-    } catch (error) {
-        logger.warn(`shujuku Program Rewrite 跳过: ${error?.message || error}`);
-        return 0;
-    }
 }

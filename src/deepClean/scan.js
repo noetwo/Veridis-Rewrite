@@ -1,4 +1,4 @@
-import { collectAiMatches, compileAiMatchers } from '../aiRewrite/matching.js';
+import { collectAiMatches } from '../aiRewrite/matching.js';
 import { compileProcessors, countScopedProcessorMatches } from '../rules/engine.js';
 import { getPresetRules } from '../presets/model.js';
 
@@ -47,7 +47,7 @@ export function getDeepCleanItemAiScopeSettings(input, item) {
     return isMessage ? getMessageAiSettings(input) : getNonMessageAiSettings(input);
 }
 
-export function collectDeepCleanAiMatches(input, item, compiledSemantics, settings = createDeepCleanMatcherSettings(input)) {
+export function collectDeepCleanAiMatches(input, item, compiledSemantics, settings = createDeepCleanMatcherSettings(input), scope) {
     const semantics = input.processingSemantics || {};
     const matcherOptions = {
         useZhVariantCompat: settings.zhVariantCompatEnabled === true
@@ -59,7 +59,7 @@ export function collectDeepCleanAiMatches(input, item, compiledSemantics, settin
         String(item?.originalText || ''),
         settings,
         getDeepCleanItemAiScopeSettings(input, item),
-        { ...matcherOptions, messageScoped: item?.kind === 'user-message' || item?.kind === 'assistant-swipe' },
+        { ...matcherOptions, scope, messageScoped: item?.kind === 'user-message' || item?.kind === 'assistant-swipe' },
     );
 }
 
@@ -71,10 +71,8 @@ export async function scanDeepCleanContentItems(input, contentItems, options = {
             && input.processingSemantics?.zhVariantDictionaryReady === true,
         zhVariantOptions: settings.zhVariantCompatOptions,
     };
-    const compiledSemantics = options.compiledSemantics || {
-        programProcessors: compileProcessors(settings.rules, matcherOptions).dataProcessors,
-        aiMatchers: compileAiMatchers(settings, matcherOptions),
-    };
+    const { dataProcessors, aiMatchers } = options.compiledSemantics || compileProcessors(settings.rules, matcherOptions);
+    const compiledSemantics = options.compiledSemantics || { programProcessors: dataProcessors, aiMatchers };
     const processors = compiledSemantics.programProcessors;
     const affectedByType = Object.fromEntries(affectedTypeKeys.map((key) => [key, 0]));
     const affectedItemIndexes = [];
@@ -91,8 +89,7 @@ export async function scanDeepCleanContentItems(input, contentItems, options = {
             const programHits = item?.programEligible === true
                 ? countScopedProcessorMatches(source, processors, settings)
                 : 0;
-            const scanAiRules = (input.processingMode === 'program' && item?.programEligible === true)
-                || (input.processingMode === 'program-ai' && item?.aiEligible === true);
+            const scanAiRules = input.processingMode === 'program-ai' && item?.aiEligible === true;
             const aiHits = scanAiRules
                 ? collectDeepCleanAiMatches(input, item, compiledSemantics, settings).length
                 : 0;

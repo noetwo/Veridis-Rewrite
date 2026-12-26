@@ -5,19 +5,16 @@ import { renderDeepCleanAiRequest } from './aiPlanning.js';
 
 const deepCleanAiRequestTimeoutMs = 300_000;
 
-async function callDeepCleanGenerateRaw(requestConfig) {
+async function callDeepCleanGenerateRaw(requestConfig, signal) {
     const controller = new AbortController();
-    let timeoutId;
-    const timeoutPromise = new Promise((_, reject) => {
-        timeoutId = setTimeout(() => reject(new Error('Deep Clean AI request timed out')), deepCleanAiRequestTimeoutMs);
-    });
+    const abort = () => controller.abort('stopped');
+    signal?.addEventListener('abort', abort, { once: true });
+    const timer = setTimeout(() => controller.abort('timeout'), deepCleanAiRequestTimeoutMs);
     try {
-        return await Promise.race([
-            callTavernHelperGenerateRaw(requestConfig, controller.signal),
-            timeoutPromise,
-        ]);
+        return await callTavernHelperGenerateRaw(requestConfig, controller.signal);
     } finally {
-        clearTimeout(timeoutId);
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', abort);
         controller.abort();
     }
 }
@@ -132,7 +129,8 @@ function applyPlannedProgramFallback(run, programProposedResults, requestItem) {
     return replaceProgramCandidate(programProposedResults, itemIndex, fallbackCandidate, originalText);
 }
 
-export async function executeDeepCleanAiRequests(run, { onProgress, shouldStop } = {}) {
+export async function executeDeepCleanAiRequests(run, { onProgress, shouldStop, signal } = {}) {
+    const stopped = () => signal?.aborted || shouldStop?.();
     const requests = Array.isArray(run.aiRequestPlan?.requests) ? run.aiRequestPlan.requests : [];
     const aiSettings = getFrozenAiSettings(run);
     const aiProposedResults = [];
@@ -154,7 +152,7 @@ export async function executeDeepCleanAiRequests(run, { onProgress, shouldStop }
     let completed = 0;
     for (let requestIndex = 0; requestIndex < requests.length; requestIndex++) {
         const request = requests[requestIndex];
-        if (shouldStop?.()) return stoppedResult();
+        if (stopped()) return stoppedResult();
         const reconstructed = renderDeepCleanAiRequest(run, request);
         if (!hasCompleteConnection(aiSettings)) {
             failedRequestIndexes.push(requestIndex);
@@ -168,9 +166,10 @@ export async function executeDeepCleanAiRequests(run, { onProgress, shouldStop }
         }
 
         try {
-            const requestConfig = buildAiRewriteGenerateRawConfig(reconstructed.prompt, aiSettings);
-            const response = await callDeepCleanGenerateRaw(requestConfig);
-            if (shouldStop?.()) return stoppedResult();
+            const requestConfig = buildAiRewriteGenerateRawConfig(reconstructed.prompt, aiSettings,
+                'veridis-deep-clean-' + Date.now() + '-' + requestIndex);
+            const response = await callDeepCleanGenerateRaw(requestConfig, signal);
+            if (stopped()) return stoppedResult();
             const responseText = typeof response === 'string' ? response : String(response ?? '');
             if (!responseText) throw new Error('Deep Clean AI returned an empty response');
             const parsed = parseAiRewriteResponseObject(responseText);
@@ -201,14 +200,14 @@ export async function executeDeepCleanAiRequests(run, { onProgress, shouldStop }
                 }
             }
         } catch {
-            if (shouldStop?.()) return stoppedResult();
+            if (stopped()) return stoppedResult();
             failedRequestIndexes.push(requestIndex);
             reconstructed.requestItems.forEach((requestItem) => {
                 failedItemIndexes.add(requestItem.itemIndex);
                 programProposedResults = applyPlannedProgramFallback(run, programProposedResults, requestItem);
             });
         }
-        if (shouldStop?.()) return stoppedResult();
+        if (stopped()) return stoppedResult();
         completed += 1;
         onProgress?.({ completed, planned: requests.length });
     }

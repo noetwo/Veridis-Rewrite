@@ -8,7 +8,7 @@ function getDiffTrackedMessageLimit() {
 
 // Derives only which current-chat messages belong to the configured Diff tracking window.
 export function isTrackableDiffMessage(msg) {
-    return !!(msg && typeof msg === 'object' && msg.is_user !== true);
+    return !!(msg && typeof msg === 'object' && msg.is_user !== true && msg.role !== 'user' && msg.is_system !== true);
 }
 
 export function isAssistantMessage(msg) {

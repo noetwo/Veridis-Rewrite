@@ -6,13 +6,13 @@ import { markHostChatDirtyFromIndex } from '../integrations/tauriTavern.js';
 import { queueIncrementalChatSave } from '../chat/persistence.js';
 import { getCurrentDiffIndex, refreshDiffViewer } from './state.js';
 
-export function maintainDiffRetention() {
+export function maintainDiffRetention(queueSave = true) {
     const { chat } = getAppContext();
     const retainedIndices = getLatestAssistantMessageIndices(chat);
     const firstChanged = pruneChatDiffMetadata(chat, retainedIndices);
     if (firstChanged < 0) return false;
     markHostChatDirtyFromIndex(firstChanged);
-    queueIncrementalChatSave();
+    if (queueSave) queueIncrementalChatSave();
     const selectedIndex = getCurrentDiffIndex();
     if (selectedIndex >= 0 && !retainedIndices.includes(selectedIndex)) refreshDiffViewer(selectedIndex);
     return true;

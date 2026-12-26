@@ -1,3 +1,5 @@
+import { applyPersonaUnit } from '../src/deepClean/apply/persona.js';
+import { renderDeepCleanAiRequest } from '../src/deepClean/aiPlanning.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -424,4 +426,146 @@ test('reopening Initial Selection retries a failed inventory request', async t =
     assert.equal(avatarRequests, 2);
     assert.ok(getDeepCleanInitialSelection());
     assert.equal(deepCleanRuntimeState.deepCleanPhase, 'initial-selection');
+});
+
+test('Luker saves consecutive batches with the latest acknowledged integrity and clears old display caches', async t => {
+    const message = { is_user: false, mes: 'a', swipe_id: 0, swipes: ['a','other'], extra: { display_text: 'a' },
+        swipe_info: [{ extra: { display_text: 'a' } }, { extra: { display_text: 'other' } }] };
+    const { host } = harness(t, [message]);
+    host.chatMetadata.integrity = 'r0';
+    const payloads = [];
+    const save = async (url, options) => {
+        assert.equal(url, '/api/chats/save');
+        const { chat, force } = JSON.parse(options.body);
+        assert.equal(force, false);
+        assert.equal(chat[0].chat_metadata.integrity, 'r' + payloads.length);
+        payloads.push(chat);
+        return jsonResponse({ok: true, integrity: 'r' + payloads.length});
+    };
+    for (const [from,to] of [['a','b'],['b','c']]) {
+        await applyBranchUnit(save, host, characterKey, chatId, [changeFor('assistant-swipe', from, to, {swipeIndex:0})]);
+    }
+    assert.equal(host.chatMetadata.integrity, 'r2');
+    for (const m of [message,payloads[0][1],payloads[1][1]]) {
+        assert.equal(m.extra.display_text, undefined);
+        assert.equal(m.swipe_info[0].extra.display_text, undefined);
+        assert.equal(m.swipe_info[1].extra.display_text, 'other');
+    }
+    assert.equal(message.mes, 'c');
+});
+
+test('a copied or edited active swipe with divergent mes never reaches storage', async t => {
+    const { host } = harness(t, [{ is_user: false, mes: 'user edit', swipes: ['old'], swipe_id: 0 }]);
+    const { fetchImpl, saves } = savingFetch();
+    await assert.rejects(applyBranchUnit(fetchImpl, host, characterKey, chatId, [
+        changeFor('assistant-swipe','old','new',{swipeIndex:0}),
+    ]), /changed after Freeze/);
+    assert.equal(saves.length, 0);
+    assert.equal(host.chat[0].mes, 'user edit');
+});
+
+test('a late batch acknowledgement does not retarget a new chat', async t => {
+    const { host } = harness(t, [{is_user:true, mes:'a'}]);
+    host.chatMetadata.integrity = 'old';
+    await applyBranchUnit(async () => {
+        host.chatId = 'new';
+        host.chatMetadata = { integrity: 'new' };
+        host.chat = [{is_user:true, mes:'a'}];
+        return jsonResponse({ok:true, integrity:'old-2'});
+    }, host, characterKey, chatId, [changeFor('user-message','a','b')]);
+    assert.equal(host.chatMetadata.integrity, 'new');
+    assert.equal(host.chat[0].mes, 'a');
+});
+
+test('Luker Persona edits test and patch only selected fields without replacing unrelated settings', async t => {
+    const { host } = harness(t);
+    host.renderLukerTabs = () => {};
+    const key = 'p~/1';
+    const settings = { theme:'unrelated',user_avatar:key,power_user:{persona_description:'a',persona_descriptions:{[key]:{description:'a'}}}};
+    host.powerUserSettings = structuredClone(settings.power_user);
+    initAppContext({ getCurrentPersonaIdentity: () => key });
+    let writes = 0;
+    await applyPersonaUnit(async (url, options) => {
+        if(url === '/api/settings/get') return jsonResponse({settings:JSON.stringify(settings)});
+        assert.equal(url, '/api/settings/patch');
+        const {operations} = JSON.parse(options.body);
+        assert.deepEqual(operations.map(op=>op.op),['test','test','replace','test','replace']);
+        assert.equal(operations[1].path,'/power_user/persona_descriptions/p~0~11/description');
+        assert.ok(!options.body.includes('unrelated'));
+        writes++;
+        return jsonResponse({result:'ok'});
+    }, host, [{locator:{personaKey:key},originalText:'a',reviewedText:'b'}]);
+    assert.equal(writes,1);
+    assert.equal(host.powerUserSettings.persona_description,'b');
+});
+
+test('Deep Clean body-only requests use full-source protection and stable offsets', async t => {
+    harness(t);
+    const input = { processingMode:'program-ai', messageAiScope:'body', processingSemantics:{
+        aiXmlScopeTag:'content',scopeTags:[{startTag:'<think>',endTag:'</think>',enabled:true}],scopeTagMode:'protect',
+    },preset:{aiRewrite:{promptTemplate:'{{annotatedSource}}'},rules:[{subRules:[
+        {targets:['极其'],rewriteMode:'ai',mode:'text',enabled:true},
+    ]}]}};
+    const text='<think><content>极其保密。</content></think>不发送<content><UpdateVariable>变量</UpdateVariable>极其公开。</content>';
+    const contentItems=[{kind:'assistant-swipe',originalText:text,aiEligible:true,programEligible:true}];
+    const scanResult=await scanDeepCleanContentItems(input,contentItems);
+    const programProposedResults=processDeepCleanProgramCandidates(input,contentItems,scanResult);
+    const run={input,contentItems,scanResult,programProposedResults};
+    const [request]=planDeepCleanAiRequests(run).requests;
+    const {prompt}=renderDeepCleanAiRequest(run,request);
+    assert.doesNotMatch(prompt,/保密|不发送|变量/);
+    assert.match(prompt,/极其公开/);
+    assert.equal(scanResult.aiHitCount,1);
+});
+
+test('Deep Clean whole-message targets contain prose only, even after a Program edit', async t => {
+    harness(t);
+    const input = { processingMode: 'program-ai', messageAiScope: 'whole-message', processingSemantics: {},
+        preset: { aiRewrite: {}, rules: [{ subRules: [
+            { mode: 'text', rewriteMode: 'ai', targets: ['极其'] },
+            { mode: 'text', rewriteMode: 'program', targets: ['甲'], replacements: ['甲乙'] },
+        ] }] } };
+    const originalText = '甲<story name="极其">极其清晰</story>';
+    const contentItems = [{ kind: 'assistant-swipe', originalText, aiEligible: true, programEligible: true }];
+    const scanResult = await scanDeepCleanContentItems(input, contentItems);
+    const programProposedResults = processDeepCleanProgramCandidates(input, contentItems, scanResult);
+    const plan = planDeepCleanAiRequests({ input, contentItems, scanResult, programProposedResults });
+    const [item] = plan.requests[0].requestItems;
+    assert.equal(item.requestSource, '甲乙<story name="极其">极其清晰</story>');
+    assert.deepEqual(item.rewriteItems.map(t => t.text), ['极其清晰']);
+    assert.equal(scanResult.aiHitCount, 1);
+});
+
+test('Program-only Deep Clean does not execute dormant AI deletion candidates', async t => {
+    harness(t);
+    const input = { processingMode: 'program', processingSemantics: {}, preset: { rules:[{ subRules:[
+        { mode:'text', rewriteMode:'ai', targets:['极其'], replacements:[] },
+        { mode:'text', rewriteMode:'program', targets:['普通'], replacements:['处理'] },
+    ] }] } };
+    const contentItems = ['极其清晰。', '极其清晰。普通。'].map(originalText => ({ kind:'persona-description', programEligible:true, originalText }));
+    const scan = await scanDeepCleanContentItems(input, contentItems);
+    assert.deepEqual(scan.affectedItemIndexes,[1]);
+    assert.equal(scan.aiHitCount,0);
+    assert.equal(processDeepCleanProgramCandidates(input,contentItems,scan)[0].programCandidate,'极其清晰。处理。');
+});
+
+test('stop cancels only the active Deep Clean generation without proposing a fallback', async t => {
+    harness(t);
+    const controller = new AbortController(), previous = globalThis.TavernHelper;
+    const stopped = [];
+    let requested;
+    globalThis.TavernHelper = {
+        generateRaw(config) { requested = config.generation_id; return new Promise(() => {}); },
+        stopGenerationById(id) { stopped.push(id); },
+    };
+    t.after(() => { globalThis.TavernHelper = previous; });
+    const run = { input: { preset: {aiRewrite:{}}, aiConnection:{ baseUrl:'https://fixture.invalid', apiKey:'fixture', model:'x' } },
+        contentItems: [], programProposedResults: [], aiRequestPlan: {requests:[{requestItems:[]}]} };
+    const pending = executeDeepCleanAiRequests(run, {signal:controller.signal});
+    assert.match(requested, /^veridis-deep-clean-/);
+    controller.abort();
+    const result = await pending;
+    assert.ok(result.stopped);
+    assert.deepEqual(stopped,[requested]);
+    assert.deepEqual(result.aiFailedItemIndexes,[]);
 });

@@ -235,6 +235,9 @@ function frozenRunInput(selection, settings) {
     const preset = settings?.presets?.[selection.presetName];
     if (!preset) throw new Error('Deep Clean selected preset no longer exists');
     const globalAiSettings = { ...defaultAiRewriteSettings, ...(settings.aiRewrite || {}) };
+    if (selection.processingMode === 'program-ai' && globalAiSettings.enabled !== true) {
+        throw new Error('AI 改写未启用，请先开启“启用改写”或选择“仅程序”。');
+    }
     const chats = selection.chatKeys.map((key) => {
         const chat = selection.inventory.chats.find((item) => item.key === key);
         if (!chat) throw new Error(`Deep Clean selected Chat no longer exists: ${key}`);
@@ -281,6 +284,7 @@ async function freezeDeepCleanRun(options = {}) {
         currentReviewSession: null,
         lookahead: null,
         stopRequested: false,
+        aiController: new AbortController(),
         applyResults: [],
         processedRuns: [],
         diagnosticStartedAt: Date.now(),
@@ -406,6 +410,7 @@ async function processDeepCleanBatch(lifecycle, batch, onProgress) {
         if (lifecycle.stopRequested) return null;
         processedRun = { ...processedRun, aiRequestPlan };
         const aiResult = await executeDeepCleanAiRequests(processedRun, {
+            signal: lifecycle.aiController.signal,
             shouldStop: () => lifecycle.stopRequested,
             onProgress: (progress) => reportBatchProgress(onProgress, batch, 'ai-processing', progress),
         });
@@ -438,6 +443,7 @@ async function processNextDeepCleanBatch(lifecycle, onProgress) {
 
 function markDeepCleanStopped(lifecycle) {
     lifecycle.stopRequested = true;
+    lifecycle.aiController?.abort();
     lifecycle.reviewController?.abort();
     cancelDeepCleanReviewComparisons(lifecycle.currentReviewSession);
     lifecycle.currentReviewSession = null;
@@ -783,8 +789,4 @@ export async function runDeepCleanApply(options = {}) {
         }
         throw error;
     }
-}
-
-export function getDeepCleanFrozenRun() {
-    return deepCleanRuntimeState.deepCleanSelection?.run || null;
 }

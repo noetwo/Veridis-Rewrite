@@ -1,5 +1,7 @@
 // Owns Character Chat Branch persistence and synchronization of the currently open branch. Shujuku protocol transformation remains delegated to the existing Shujuku modules.
 
+import { clearMessageDisplayText } from '../../chat/messageBranch.js';
+import { refreshMessageDisplay } from '../../chat/display.js';
 import { getSillyTavernContextSnapshot } from '../../host/context.js';
 import { applyCurrentShujukuV2CellChanges } from '../../shujuku/deepClean/replay.js';
 import { prepareLateShujukuV1Migration } from '../../shujuku/deepClean/v1.js';
@@ -89,6 +91,23 @@ function swipeText(swipe) {
     return typeof swipe === 'string' ? swipe : (typeof swipe?.mes === 'string' ? swipe.mes : null);
 }
 
+// The same content change is applied to the save payload and the matching live slot.
+function writeText(message, swipeIndex, text) {
+    if (Number.isInteger(swipeIndex)) {
+        const swipe = message.swipes[swipeIndex];
+        if (typeof swipe === 'string') message.swipes[swipeIndex] = text;
+        else {
+            swipe.mes = text;
+            clearMessageDisplayText(swipe);
+        }
+        const info = message.swipe_info?.[swipeIndex];
+        if (info) clearMessageDisplayText(info);
+        if (message.swipe_id !== swipeIndex) return;
+    }
+    message.mes = text;
+    clearMessageDisplayText(message);
+}
+
 function syncCurrentBranchLiveChanges(characterKey, chatId, branch, ordinaryChanges, shujukuMessageIndexes, liveMessages) {
     const context = getSillyTavernContextSnapshot();
     const current = currentOpenCharacterBranch(context);
@@ -97,6 +116,7 @@ function syncCurrentBranchLiveChanges(characterKey, chatId, branch, ordinaryChan
         throw new Error(`Deep Clean current Chat live owner is invalid after save: ${characterKey}/${chatId}`);
     }
     const actions = [];
+    const refresh = new Set();
     let skipped = 0;
     for (const change of ordinaryChanges) {
         const persistedIndex = change.locator.messageIndex;
@@ -121,19 +141,20 @@ function syncCurrentBranchLiveChanges(characterKey, chatId, branch, ordinaryChan
                 skipped += 1;
                 continue;
             }
-            actions.push(() => {
-                if (typeof liveSwipe === 'string') liveMessage.swipes[swipeIndex] = savedText;
-                else liveSwipe.mes = savedText;
-                if (swipeIndex === liveMessage.swipe_id) liveMessage.mes = savedText;
-            });
+            actions.push(() => writeText(liveMessage, swipeIndex, savedText));
+            if (swipeIndex === liveMessage.swipe_id) refresh.add(persistedIndex - 1);
         } else if (liveMessage.mes === change.originalText || liveMessage.mes === change.reviewedText) {
-            actions.push(() => { liveMessage.mes = savedMessage.mes; });
+            actions.push(() => writeText(liveMessage, null, savedMessage.mes));
+            refresh.add(persistedIndex - 1);
         } else {
             skipped += 1;
         }
     }
     actions.forEach((apply) => apply());
     syncCurrentBranchLiveShujukuChanges(characterKey, chatId, branch, shujukuMessageIndexes);
+    if (typeof context.updateMessageBlock === 'function') {
+        for (const index of refresh) refreshMessageDisplay(index);
+    }
     if (skipped > 0) {
         throw new Error(`聊天已保存，但有 ${skipped} 项消息在保存期间被编辑、移动或删除，已跳过内存同步以保留当前内容。`);
     }
@@ -158,7 +179,7 @@ function prepareOrdinaryChatChanges(branch, changes) {
             if (message.is_user !== true || message.mes !== change.originalText) {
                 throw new Error(`Deep Clean User Message changed after Freeze: ${locator.characterKey}/${locator.chatId}/${index}`);
             }
-            actions.push(() => { message.mes = change.reviewedText; });
+            actions.push(() => writeText(message, null, change.reviewedText));
             continue;
         }
         if (change.kind !== 'assistant-swipe' || message.is_user !== false) {
@@ -166,103 +187,62 @@ function prepareOrdinaryChatChanges(branch, changes) {
         }
         if (Number.isInteger(locator.swipeIndex)) {
             if (!Array.isArray(message.swipes)
-                || swipeText(message.swipes[locator.swipeIndex]) !== change.originalText) {
+                || swipeText(message.swipes[locator.swipeIndex]) !== change.originalText
+                || (message.swipe_id === locator.swipeIndex && message.mes !== change.originalText)) {
                 throw new Error(`Deep Clean Assistant Swipe changed after Freeze: ${locator.characterKey}/${locator.chatId}/${index}/${locator.swipeIndex}`);
             }
-            actions.push(() => {
-                const swipe = message.swipes[locator.swipeIndex];
-                if (typeof swipe === 'string') message.swipes[locator.swipeIndex] = change.reviewedText;
-                else swipe.mes = change.reviewedText;
-                if (message.swipe_id === locator.swipeIndex) message.mes = change.reviewedText;
-            });
+            actions.push(() => writeText(message, locator.swipeIndex, change.reviewedText));
             continue;
         }
         if (locator.branch !== 'main' || message.swipes !== undefined || message.mes !== change.originalText) {
             throw new Error(`Deep Clean Assistant main branch changed after Freeze: ${locator.characterKey}/${locator.chatId}/${index}`);
         }
-        actions.push(() => { message.mes = change.reviewedText; });
+        actions.push(() => writeText(message, null, change.reviewedText));
     }
     actions.forEach((apply) => apply());
 }
 
 export async function applyBranchUnit(fetchImpl, context, characterKey, chatId, changes) {
-    const initialContext = getSillyTavernContextSnapshot();
-    const liveBranch = currentBranchSnapshot(initialContext, characterKey, chatId);
-    const liveMessages = liveBranch ? [...initialContext.chat] : null;
-    const branch = liveBranch || await postJson(
-        fetchImpl,
-        context,
-        '/api/chats/get',
-        { avatar_url: characterKey, file_name: chatId },
-        `Deep Clean Chat Branch read failed for ${characterKey}/${chatId}`,
-    );
+    const target = { avatar_url: characterKey, file_name: chatId };
+    const id = characterKey + '/' + chatId;
+    const read = () => postJson(fetchImpl, context, '/api/chats/get', target, 'Deep Clean Chat read failed for ' + id);
+    const save = async branch => {
+        const expected = branch[0].chat_metadata.integrity;
+        const result = await postJson(fetchImpl, context, '/api/chats/save',
+            { ...target, chat: branch, force: false }, 'Deep Clean Chat save failed for ' + id);
+        if (result?.ok !== true) throw new Error('Deep Clean Chat save was not confirmed: ' + id);
+        if (typeof result.integrity !== 'string' || !result.integrity) return;
+        const live = getSillyTavernContextSnapshot();
+        const current = currentOpenCharacterBranch(live);
+        if (current?.characterKey !== characterKey || current.chatId !== chatId) return;
+        const metadata = live.chatMetadata;
+        if (!metadata || (metadata.integrity !== expected && metadata.integrity !== result.integrity)) {
+            throw new Error('聊天版本在保存期间发生变化，请重新读取后再继续。');
+        }
+        metadata.integrity = result.integrity;
+    };
+
+    const initial = getSillyTavernContextSnapshot();
+    let branch = currentBranchSnapshot(initial, characterKey, chatId);
+    const liveMessages = branch ? [...initial.chat] : null;
+    branch ??= await read();
     validateChatHeader(branch, characterKey, chatId);
-    const ordinary = changes.filter((change) => change.kind !== 'shujuku-cell');
-    const shujuku = changes.filter((change) => change.kind === 'shujuku-cell');
-    const v1Shujuku = shujuku.filter((change) => change.storageProtocol === 'v1');
-    if (v1Shujuku.length > 0) {
-        const validationBranch = cloneJson(branch);
-        prepareOrdinaryChatChanges(validationBranch, ordinary);
-        await applyCurrentShujukuV2CellChanges(
-            validationBranch,
-            shujuku.filter((change) => change.storageProtocol !== 'v1'),
-        );
-
-        const migrationBranch = cloneJson(branch);
-        const migration = await prepareLateShujukuV1Migration(migrationBranch, v1Shujuku, {
-            chatId,
-            context,
-        });
-        const migrationResult = await postJson(
-            fetchImpl,
-            context,
-            '/api/chats/save',
-            { avatar_url: characterKey, file_name: chatId, chat: migrationBranch, force: false },
-            `Deep Clean Shujuku V1 migration save failed for ${characterKey}/${chatId}`,
-        );
-        if (migrationResult?.ok !== true) {
-            throw new Error(`Deep Clean Shujuku V1 migration save was not confirmed: ${characterKey}/${chatId}`);
-        }
-        syncCurrentBranchLiveShujukuChanges(
-            characterKey,
-            chatId,
-            migrationBranch,
-            migration.changedMessageIndexes,
-            { includeV1Cleanup: true },
-        );
-
-        const migratedBranch = await postJson(
-            fetchImpl,
-            context,
-            '/api/chats/get',
-            { avatar_url: characterKey, file_name: chatId },
-            `Deep Clean migrated Chat Branch reload failed for ${characterKey}/${chatId}`,
-        );
-        validateChatHeader(migratedBranch, characterKey, chatId);
-        prepareOrdinaryChatChanges(migratedBranch, ordinary);
-        const shujukuMessageIndexes = await applyCurrentShujukuV2CellChanges(migratedBranch, shujuku);
-        const mutationResult = await postJson(
-            fetchImpl,
-            context,
-            '/api/chats/save',
-            { avatar_url: characterKey, file_name: chatId, chat: migratedBranch, force: false },
-            `Deep Clean Chat Branch save failed for ${characterKey}/${chatId}`,
-        );
-        if (mutationResult?.ok !== true) {
-            throw new Error(`Deep Clean Chat Branch save was not confirmed: ${characterKey}/${chatId}`);
-        }
-        syncCurrentBranchLiveChanges(characterKey, chatId, migratedBranch, ordinary, shujukuMessageIndexes, liveMessages);
-        return;
+    const ordinary = changes.filter(change => change.kind !== 'shujuku-cell');
+    const cells = changes.filter(change => change.kind === 'shujuku-cell');
+    const legacy = cells.filter(change => change.storageProtocol === 'v1');
+    if (legacy.length) {
+        // Verify every ordinary change before the irreversible V1 migration step.
+        const validation = cloneJson(branch);
+        prepareOrdinaryChatChanges(validation, ordinary);
+        await applyCurrentShujukuV2CellChanges(validation, cells.filter(change => change.storageProtocol !== 'v1'));
+        const migration = await prepareLateShujukuV1Migration(branch, legacy, { chatId, context });
+        await save(branch);
+        syncCurrentBranchLiveShujukuChanges(characterKey, chatId, branch, migration.changedMessageIndexes, { includeV1Cleanup: true });
+        branch = await read();
+        validateChatHeader(branch, characterKey, chatId);
     }
     prepareOrdinaryChatChanges(branch, ordinary);
-    const shujukuMessageIndexes = await applyCurrentShujukuV2CellChanges(branch, shujuku);
-    const result = await postJson(
-        fetchImpl,
-        context,
-        '/api/chats/save',
-        { avatar_url: characterKey, file_name: chatId, chat: branch, force: false },
-        `Deep Clean Chat Branch save failed for ${characterKey}/${chatId}`,
-    );
-    if (result?.ok !== true) throw new Error(`Deep Clean Chat Branch save was not confirmed: ${characterKey}/${chatId}`);
-    syncCurrentBranchLiveChanges(characterKey, chatId, branch, ordinary, shujukuMessageIndexes, liveMessages);
+    const changedIndexes = await applyCurrentShujukuV2CellChanges(branch, cells);
+    await save(branch);
+    syncCurrentBranchLiveChanges(characterKey, chatId, branch, ordinary, changedIndexes, liveMessages);
 }

@@ -1,6 +1,5 @@
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { registerHooks } from 'node:module';
 import { initAppContext } from '../src/host/appContext.js';
 import { defaultSettings, extensionName, modifiedExtensionName, legacyExtensionName } from '../src/settings/defaults.js';
 import { bindPresetEvents } from '../src/presets/events.js';
@@ -9,24 +8,7 @@ import { bindZhEvents } from '../src/zh/events.js';
 import { zhRuntimeState } from '../src/zh/state.js';
 import { getZhDictionaryPackageStats, getZhDictionaryPackageStatus, isZhDictionaryReady, restoreZhDictionaryPackageFromCache } from '../src/zh/dictionary.js';
 
-// Redirect only the two unavailable host imports; all extension modules run unchanged.
 const migrationUrl = new URL('../src/settings/migration.js', import.meta.url).href;
-const migrationHost = { extension_settings: {}, saveSettingsDebounced() {} };
-const hostKey = Symbol.for('veridis.settings-feedback.testHost');
-globalThis[hostKey] = migrationHost;
-const hostHooks = registerHooks({
-    resolve(specifier, context, nextResolve) {
-        if (context.parentURL?.split('?')[0] === migrationUrl) {
-            const field = specifier === '../../../../../extensions.js' ? 'extension_settings'
-                : specifier === '../../../../../../script.js' ? 'saveSettingsDebounced' : '';
-            if (field) return {
-                url: 'data:text/javascript,' + encodeURIComponent(`export const ${field} = globalThis[Symbol.for('veridis.settings-feedback.testHost')].${field};`),
-                shortCircuit: true,
-            };
-        }
-        return nextResolve(specifier, context);
-    },
-});
 const migration = await import(migrationUrl);
 let boot = 0;
 
@@ -84,11 +66,10 @@ function presetHarness(active = false) {
 }
 function migrationHarness(shared = makeSettings(), modified = {}, legacy = {}) {
     makeUi();
-    Object.keys(migrationHost.extension_settings).forEach(key => delete migrationHost.extension_settings[key]);
-    Object.assign(migrationHost.extension_settings, { [extensionName]: shared, [modifiedExtensionName]: modified, [legacyExtensionName]: legacy });
-    initAppContext({ extension_settings: migrationHost.extension_settings, saveSettingsDebounced() {} });
+    const extension_settings = { [extensionName]: shared, [modifiedExtensionName]: modified, [legacyExtensionName]: legacy };
+    initAppContext({ extension_settings, saveSettingsDebounced() {} });
     zhRuntimeState.zhVariantDictionary = null;
-    return migrationHost.extension_settings;
+    return extension_settings;
 }
 
 test('new preset saves temporary rules without replacing the live working list', () => {
@@ -213,4 +194,11 @@ test('installed local runtime remains usable without persisted dictionary metada
 });
 
 // Keep hooks alive through fresh-boot imports, then release their test-only host fixture.
-after(() => { hostHooks.deregister(); delete globalThis[hostKey]; });
+test('upgrading a saved disabled AI configuration never silently re-enables it', () => {
+    const shared = makeSettings();
+    shared.aiRewrite = { enabled: false, autoTriggerEnabled: true, model: 'previous' };
+    migrationHarness(shared);
+    migration.migrateOldData();
+    assert.equal(shared.aiRewrite.enabled, false);
+    assert.equal(shared.aiRewrite.model, 'previous');
+});

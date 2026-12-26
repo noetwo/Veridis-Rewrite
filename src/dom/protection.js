@@ -2,40 +2,10 @@ import { extensionName } from '../settings/defaults.js';
 import { getAppContext } from '../host/appContext.js';
 import { isCotScopeSkippingEnabled } from '../scope/model.js';
 import { loreFrameDomSelector } from '../integrations/loreFrame.js';
-import { isMessageDiffReverted } from '../diff/messageMeta.js';
-import { isUserMessageDomNode, resolveMessageIndexFromDomNode } from './message.js';
+import { isUserMessageDomNode } from './message.js';
 
 /** Owns classification of DOM surfaces/text nodes that Veridis may or may not visually process. It does not mutate message data. */
-export const messageBodySelector = '.mes .mes_text';
-export const excludedMessageContentSelector = [
-    'script',
-    'style',
-    'code',
-    'pre',
-    'textarea',
-    'input',
-    'select',
-    'option',
-    'button',
-    '[role="button"]',
-    '[role="menu"]',
-    '[role="menuitem"]',
-    '[role="dialog"]',
-    '[aria-controls]',
-    '[contenteditable]:not([contenteditable="false"])',
-    '.mes_reasoning',
-    '.mes_reasoning_details',
-    '.mes_buttons',
-    '.mes_controls',
-    '.swipe_left',
-    '.swipe_right',
-    '.swipeRightBlock',
-    '.blai-diff-btn',
-    '.TH-collapse-code-block-button',
-    '[class*="blai-diff"]',
-].join(', ');
-
-export const knownPluginContainerSelector = [
+const knownPluginContainerSelector = [
     '#tavern_helper',
     '#regex_editor_template',
     '#qr--settings',
@@ -132,38 +102,6 @@ export function isProtectedNode(node) {
     return false;
 }
 
-export function isRevertedMessageDomNode(node) {
-    if (!node || node.nodeType !== 1) return false;
-    const mesNode = node.matches?.('.mes') ? node : node.closest?.('.mes');
-    if (!mesNode) return false;
-    const index = resolveMessageIndexFromDomNode(mesNode);
-    const { chat } = getAppContext();
-    const msg = Array.isArray(chat) ? chat[index] : null;
-    return isMessageDiffReverted(msg);
-}
-
-export function isMessageOnAllowedSurface(messageNode) {
-    if (!messageNode || !messageNode.closest) return false;
-    if (messageNode.closest('#chat')) return true;
-    const root = messageNode.getRootNode?.();
-    const host = root?.host;
-    return Boolean(host?.matches?.('#t-output-content .t-shadow-host')
-        || host?.closest?.('#t-output-content .t-shadow-host'));
-}
-
-export function isPurifiableMessageTextNode(node) {
-    if (!node || node.nodeType !== Node.TEXT_NODE) return false;
-    const parent = node.parentElement || node.parentNode;
-    if (!parent?.closest) return false;
-    const messageBody = parent.closest(messageBodySelector);
-    if (!messageBody) return false;
-    const messageNode = messageBody.closest('.mes');
-    if (!isMessageOnAllowedSurface(messageNode)) return false;
-    if (parent.closest(excludedMessageContentSelector)) return false;
-    return true;
-}
-
 export function isAllowedChatInputElement(element) {
     return Boolean(element?.matches?.('#send_textarea'));
 }
-

@@ -1,6 +1,7 @@
 /** Owns SillyTavern generation/message/chat lifecycle routing and composition of host lifecycle side effects. Actual Program, AI, Diff, DOM, and persistence semantics remain in their subsystem owners. */
 import { getAppContext } from './appContext.js';
 import { streamingRuntimeState } from './streamingState.js';
+import { updateBoundAvatar } from '../presets/bindings.js';
 import { applyCharacterPresetBinding } from '../presets/application.js';
 import {
     performGlobalChatMaintenance,
@@ -11,11 +12,11 @@ import { diffRuntimeState, refreshDiffViewer, resetDiffRuntimeState } from '../d
 import { isAssistantMessage } from '../diff/tracking.js';
 import { setCurrentSwipeText } from '../chat/messageBranch.js';
 import { clearMessageDiffMeta, deleteMessageDiffSwipe, isMessageDiffReverted } from '../diff/messageMeta.js';
-import { queueIncrementalChatSave } from '../chat/persistence.js';
+import { queueIncrementalChatSave, saveCurrentChatNow } from '../chat/persistence.js';
 import { markHostChatDirtyFromIndex } from '../integrations/tauriTavern.js';
 import { getCurrentCharacterContext, getCurrentChatIdentity } from './context.js';
 import { getMvuIntegrationSignal } from '../integrations/mvu.js';
-import { getActiveAiRewriteBranchKeyForMessage, handleAiRewriteGenerationStarted, hasInvalidAiRewriteTarget, isLiveAiRewriteTargetMessage, markAiRewriteFinalCleanseReady, recordAiRewriteRuntimeDebug, resetAiRewriteRuntimeState, validateAiRewriteMessageTarget } from '../aiRewrite/index.js';
+import { getActiveAiRewriteBranchKeyForMessage, hasInvalidAiRewriteTarget, isLiveAiRewriteTargetMessage, markAiRewriteFinalCleanseReady, recordAiRewriteRuntimeDebug, resetAiRewriteRuntimeState } from '../aiRewrite/index.js';
 import { classifyHostGenerationStart, generationLifecycle } from './generationLifecycle.js';
 import { handleStreamingToken, injectDiffButtonsStreamingSafe, resetStreamingProcessorInstallFailureState } from './streaming.js';
 import { initDomObserver, initPersonaProtectionObserver } from '../dom/observer.js';
@@ -65,105 +66,25 @@ export function bindHostLifecycleEvents() {
         injectDiffButtonsStreamingSafe([index]);
     };
 
-    const runFinalStreamingCleanse = (payload, options = {}) => {
-        if (options.acknowledgeGenerationId) {
-            const targetValidation = validateAiRewriteMessageTarget(payload);
-            if (!targetValidation.ok) {
-                recordAiRewriteRuntimeDebug('message-target-rejected', {
-                    generationId: options.acknowledgeGenerationId,
-                    chatId: String(payload?.chatId || ''),
-                    reason: targetValidation.reason,
-                }, 'warn');
-                return;
-            }
-        }
-        const index = getMessageIndexFromEvent(payload);
-        const session = generationLifecycle.getSession(String(payload?.generationId || ''));
-        const frame = session?.messageId === index ? session.streamingFrame : null;
-        const currentText = getAppContext().chat?.[index]?.mes;
-        const cleanseResult = performIncrementalCleanse(payload, {
-            visualOnly: false,
-            diffSourceMes: currentText,
-            streamingFrame: frame,
-        });
-        if (options.acknowledgeGenerationId
-            && cleanseResult?.dataChanged === true
-            && cleanseResult?.messageTextChanged === true) {
-            const acknowledgement = generationLifecycle.acknowledgeInternalMessageMutation(options.acknowledgeGenerationId, {
-                chatId: String(payload?.chatId || ''),
-                chat: getAppContext().chat,
-                messageId: cleanseResult.index,
-                messageRef: cleanseResult.messageRef,
-                beforeText: cleanseResult.beforeText,
-                afterText: cleanseResult.afterText,
-                source: options.acknowledgementSource || 'final-streaming-cleanse',
-            });
-            if (!acknowledgement.ok) {
-                recordAiRewriteRuntimeDebug('internal-message-mutation-rejected', {
-                    generationId: options.acknowledgeGenerationId,
-                    chatId: String(payload?.chatId || ''),
-                    index: cleanseResult.index,
-                    reason: acknowledgement.reason,
-                }, 'warn');
-            }
-        }
-        if (options.acknowledgeGenerationId) generationLifecycle.clearStreamingProgram(options.acknowledgeGenerationId);
-        return cleanseResult;
-    };
-
     const finalizeGenerationMessage = (messageId, source, generationId = '') => {
-        const { chat } = getAppContext();
-        const resolution = generationLifecycle.bindMessage(messageId, {
-            generationId,
-            chatId: getCurrentChatIdentity(),
-            chat,
-            source,
+        const bound = generationLifecycle.bindMessage(messageId, {
+            generationId, chatId: getCurrentChatIdentity(), chat: getAppContext().chat, source,
         });
-        if (!resolution.ok) {
-            recordAiRewriteRuntimeDebug('payload-rejected', {
-                source,
-                reason: resolution.reason,
-                generationId: generationLifecycle.getActive()?.generationId || '',
-            }, 'warn');
-            return;
-        }
+        if (!bound.ok || !generationLifecycle.markFinalSource(bound.generationId, source)) return;
         streamingRuntimeState.isStreamingGeneration = false;
-
-        if (!generationLifecycle.markFinalSource(resolution.generationId, source)) {
-            recordAiRewriteRuntimeDebug('finalization-deduped', {
-                generationId: resolution.generationId,
-                index: resolution.messageIndex,
-                source,
-                phase: generationLifecycle.getSession(resolution.generationId)?.phase || '',
-            });
-            return;
+        const { message, session } = bound;
+        if (source === 'message-received' && session.streamingFrame) session.hostSaved = true;
+        if (isMessageDiffReverted(message)) return;
+        clearMessageDiffMeta(message);
+        refreshDiffViewer(messageId);
+        const payload = { automatic: true, generationId: bound.generationId, chatId: bound.chatId, messageId, source };
+        projectDiffButtonFromPayload(payload);
+        if (markAiRewriteFinalCleanseReady(payload)) {
+            markLatestMessageShujukuRewritePending(messageId, 'ai-finalization');
+        } else {
+            performIncrementalCleanse(payload, { streamingFrame: session.streamingFrame });
         }
-        // Host continuation may reuse a branch; its new Original supersedes prior stages.
-        if (!isMessageDiffReverted(resolution.message)) clearMessageDiffMeta(resolution.message);
-        refreshDiffViewer(resolution.messageIndex);
-        const stablePayload = {
-            automatic: true,
-            generationId: resolution.generationId,
-            chatId: resolution.chatId,
-            messageId: resolution.messageIndex,
-            source,
-        };
-        projectDiffButtonFromPayload(stablePayload);
-        const aiOwnsFinalCommit = markAiRewriteFinalCleanseReady(stablePayload);
-        if (!aiOwnsFinalCommit) {
-            runFinalStreamingCleanse(stablePayload, {
-                acknowledgeGenerationId: resolution.generationId,
-                acknowledgementSource: 'direct-final-cleanse',
-            });
-            return;
-        }
-
-        markLatestMessageShujukuRewritePending(resolution.messageIndex, 'ai-finalization');
-        recordAiRewriteRuntimeDebug('final-cleanse-deferred-to-ai', {
-            generationId: resolution.generationId,
-            index: resolution.messageIndex,
-            phase: 'direct',
-        });
+        generationLifecycle.clearStreamingProgram(session.generationId);
     };
     const cancelAutomaticGeneration = (reason) => {
         generationLifecycle.cancelActive(reason);
@@ -183,7 +104,8 @@ export function bindHostLifecycleEvents() {
             setCurrentSwipeText(msg, msg.mes);
 
             const session = generationLifecycle.getActive();
-            if (session?.messageId === index) generationLifecycle.clearStreamingProgram(session.generationId);
+            if (isLiveAiRewriteTargetMessage(msg)) cancelAutomaticGeneration('target-message-edited');
+            else if (session?.messageId === index) generationLifecycle.clearStreamingProgram(session.generationId);
 
             refreshDiffViewer(index);
             injectDiffButtonsStreamingSafe([index]);
@@ -193,35 +115,12 @@ export function bindHostLifecycleEvents() {
     if (event_types.GENERATION_STARTED) eventSource.on(event_types.GENERATION_STARTED, (type, options, dryRun) => {
         const generationStart = classifyHostGenerationStart(type, options, dryRun);
         const { chat } = getAppContext();
-        const tail = Array.isArray(chat) && chat.length > 0 ? chat[chat.length - 1] : null;
-        const diagnostic = {
-            mode: generationStart.mode,
-            dryRun: dryRun === true,
-            chatId: getCurrentChatIdentity(),
-            chatLength: Array.isArray(chat) ? chat.length : null,
-            tailRole: tail?.is_user === true ? 'user' : (tail ? 'assistant' : 'empty'),
-            tailSwipeId: Number.isInteger(tail?.swipe_id) ? tail.swipe_id : null,
-            tailSwipeCount: Array.isArray(tail?.swipes) ? tail.swipes.length : null,
-            automaticTrigger: options?.automatic_trigger === true,
-        };
-        if (!generationStart.track) {
-            recordAiRewriteRuntimeDebug('generation-start-ignored', {
-                ...diagnostic,
-                reason: generationStart.reason,
-            });
-            return;
-        }
-        // Character scripts may activate reactively; move the listener only on a priority transition.
+        if (!generationStart.track) return;
         updateMessageReceivedOrder();
-        recordAiRewriteRuntimeDebug('generation-start-observed', diagnostic);
-        const session = generationLifecycle.startGeneration({
-            chatId: getCurrentChatIdentity(),
-            chat,
-            mode: generationStart.mode,
-        });
+        resetAiRewriteRuntimeState('generation-started');
+        generationLifecycle.startGeneration({ chatId: getCurrentChatIdentity(), chat, mode: generationStart.mode });
         streamingRuntimeState.isStreamingGeneration = true;
         resetStreamingProcessorInstallFailureState();
-        handleAiRewriteGenerationStarted(session);
     });
     if (event_types.STREAM_TOKEN_RECEIVED) {
         const onStreamTokenReceived = () => {
@@ -234,6 +133,16 @@ export function bindHostLifecycleEvents() {
     }
     if (event_types.GENERATION_ENDED) eventSource.on(event_types.GENERATION_ENDED, (postOperationChatLength) => {
         streamingRuntimeState.isStreamingGeneration = false;
+        const session = generationLifecycle.getActive();
+        if (session) {
+            session.hostSaved = true;
+            if (session.saveAfterGeneration && generationLifecycle.validate(session.generationId, {
+                chatId: getCurrentChatIdentity(), chat: getAppContext().chat,
+            }).ok) {
+                session.saveAfterGeneration = false;
+                saveCurrentChatNow();
+            }
+        }
         recordAiRewriteRuntimeDebug('generation-ended-observed', {
             postOperationChatLength: Number.isInteger(postOperationChatLength) ? postOperationChatLength : null,
             generationId: generationLifecycle.getActive()?.generationId || '',
@@ -301,32 +210,18 @@ export function bindHostLifecycleEvents() {
         }
         if (diffRuntimeState.currentMessage === msg) resetDiffRuntimeState();
     });
-    if (event_types.MESSAGE_DELETED) eventSource.on(event_types.MESSAGE_DELETED, (postDeleteChatLength) => {
+    if (event_types.MESSAGE_DELETED) eventSource.on(event_types.MESSAGE_DELETED, () => {
         const { chat } = getAppContext();
         const activeSession = generationLifecycle.getActive();
         const boundMessageRef = activeSession?.messageRef || null;
-        const reconciliation = generationLifecycle.reconcileMessageDeletion({
-            chatId: getCurrentChatIdentity(),
-            chat,
-        });
-
-        const invalidAiRewriteTarget = hasInvalidAiRewriteTarget(chat);
-        recordAiRewriteRuntimeDebug('message-deleted-observed', {
-            postDeleteChatLength: Number.isInteger(postDeleteChatLength) ? postDeleteChatLength : null,
-            chatId: getCurrentChatIdentity(),
-            chatLength: Array.isArray(chat) ? chat.length : null,
-            generationId: activeSession?.generationId || '',
-            mode: activeSession?.mode || '',
-            targetBound: Boolean(boundMessageRef),
-            messageId: reconciliation.messageId,
-            outcome: reconciliation.cancel || invalidAiRewriteTarget
-                ? 'target-invalidated'
-                : reconciliation.reason,
-        });
-        if (reconciliation.cancel || invalidAiRewriteTarget) {
-            cancelAutomaticGeneration(reconciliation.cancel ? reconciliation.reason : 'target-message-structure-changed');
+        if ((boundMessageRef && chat[activeSession.messageId] !== boundMessageRef) || hasInvalidAiRewriteTarget(chat)) {
+            cancelAutomaticGeneration('target-message-structure-changed');
         }
         refreshDiffViewer();
+    });
+    if (event_types.CHARACTER_RENAMED) eventSource.on(event_types.CHARACTER_RENAMED, updateBoundAvatar);
+    if (event_types.CHARACTER_DELETED) eventSource.on(event_types.CHARACTER_DELETED, event => {
+        updateBoundAvatar(event?.character?.avatar);
     });
     if (event_types.PRESET_CHANGED) {
         eventSource.on(event_types.PRESET_CHANGED, (payload) => {

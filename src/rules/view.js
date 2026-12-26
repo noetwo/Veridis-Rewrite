@@ -300,10 +300,6 @@ export function focusLatestRuleCard() {
     }, 1600);
 }
 
-export function addRegexReplacementInput(value = '') {
-    return appendRegexReplacementInputs([value]).eq(0);
-}
-
 export function removeRegexReplacementInput(index) {
     const normalizedIndex = Number(index);
     const $items = $('#blai-modal-sub-regex-list').children('.blai-regex-replacement-chip');

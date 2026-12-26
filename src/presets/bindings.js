@@ -2,7 +2,35 @@ import { extensionName } from '../settings/defaults.js';
 import { getAppContext } from '../host/appContext.js';
 import { getCurrentChatCompletionPresetName, getSillyTavernContextSnapshot } from '../host/context.js';
 
-// Binding resolution and cleanup semantics; no UI and no persistence scheduling.
+// Legacy installations recorded the character's position, which the host reassigns after a deletion.
+export function migrateCharacterBindings() {
+    const { extension_settings, saveSettingsDebounced } = getAppContext();
+    const bindings = extension_settings[extensionName]?.characterBindings;
+    if (!bindings) return;
+    const { characters } = getSillyTavernContextSnapshot();
+    if (!characters?.length) return;
+    let changed = false;
+    for (const key of Object.keys(bindings)) {
+        if (!/^chid:\d+$/.test(key)) continue;
+        const avatar = characters[key.slice(5)]?.avatar;
+        if (!avatar) continue;
+        bindings['avatar:' + avatar] ??= bindings[key];
+        delete bindings[key];
+        changed = true;
+    }
+    if (changed) saveSettingsDebounced();
+}
+
+export function updateBoundAvatar(oldAvatar, newAvatar) {
+    if (!oldAvatar || newAvatar === oldAvatar) return;
+    const { extension_settings, saveSettingsDebounced } = getAppContext();
+    const bindings = extension_settings[extensionName]?.characterBindings;
+    const key = 'avatar:' + oldAvatar;
+    if (!bindings?.[key]) return;
+    if (newAvatar) bindings['avatar:' + newAvatar] ??= bindings[key];
+    delete bindings[key];
+    saveSettingsDebounced();
+}
 
 export function getPresetBindingUsage(presetName) {
     const { extension_settings } = getAppContext();
@@ -35,9 +63,10 @@ export function getPresetBindingInspection() {
     const characters = getSillyTavernContextSnapshot()?.characters;
     const characterBindings = Object.entries(settings?.characterBindings || {})
         .map(([key, presetName]) => {
-            if (!key.startsWith('chid:') || !presets[presetName]) return null;
-            const characterId = key.slice('chid:'.length).trim();
-            const character = Array.isArray(characters) ? characters[characterId] : null;
+            if (!Array.isArray(characters) || !presets[presetName]) return null;
+            const character = key.startsWith('avatar:')
+                ? characters.find(c => c?.avatar === key.slice(7))
+                : key.startsWith('chid:') ? characters[key.slice(5)] : null;
             const name = String(character?.name || '').trim();
             return character && name ? { name, presetName } : null;
         })

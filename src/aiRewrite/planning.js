@@ -1,8 +1,7 @@
 import { defaultAiRewriteSettings } from '../settings/defaults.js';
 import { collectScopeRanges } from '../rules/scopeTags.js';
-import { collectXmlCommentRanges, maskXmlCommentRanges } from './commentProtection.js';
+import { analyzeAiScope, isEditableRange } from './scope.js';
 import { recordAiRewriteDebug } from './debug.js';
-import { collectVariableUpdateRanges } from '../text/variableUpdates.js';
 
 export { collectScopeRanges };
 
@@ -89,30 +88,18 @@ function buildCompactPromptPayload(items) {
     };
 }
 
-function buildAnnotatedSource(originalText, items, settings, maxContextChars, ruleIdsByItem, aiSettings, completeSource = false) {
+function buildAnnotatedSource(originalText, items, settings, maxContextChars, ruleIdsByItem, aiSettings, completeSource = false, scope = analyzeAiScope(originalText, settings, aiSettings)) {
     const source = String(originalText || '');
     const sortedItems = [...items].sort((a, b) => a.start - b.start || a.end - b.end);
     const window = completeSource
         ? { start: 0, end: source.length }
         : getContextWindow(source, sortedItems, maxContextChars);
-    const variableRanges = collectVariableUpdateRanges(source);
-    const commentRanges = aiSettings?.protectXmlComments === true ? collectXmlCommentRanges(source) : [];
-    const excludedRanges = [...variableRanges, ...commentRanges].sort((a, b) => a.start - b.start);
-    const scopeScanText = maskXmlCommentRanges(source, excludedRanges);
-    const scopeRanges = settings.scopeTagMode === 'cleanse-inside' ? [] : collectScopeRanges(scopeScanText, settings);
-    const protectedRanges = [
-        ...variableRanges.map(range => ({ bodyStart: range.start, bodyEnd: range.end, omit: true })),
-        ...scopeRanges,
-        ...commentRanges.map((range) => ({
-            bodyStart: range.start + 4,
-            bodyEnd: Math.max(range.start + 4, range.end - 3),
-        })),
-    ].sort((a, b) => (a.bodyStart || 0) - (b.bodyStart || 0));
+    const protectedRanges = scope.hidden;
     let rendered = window.start > 0 ? '[前文已省略]\n' : '';
     let cursor = window.start;
 
     sortedItems.forEach((item) => {
-        if (item.start < window.start || item.end > window.end) {
+        if (item.start < window.start || item.end > window.end || !isEditableRange(scope, item.start, item.end)) {
             throw new Error(`改写目标 ${item.id} 超出发送上下文范围`);
         }
         rendered += redactSourceRange(source, cursor, item.start, protectedRanges);
@@ -166,7 +153,7 @@ function finishPromptRender(items, annotatedSource, promptTemplate, payload) {
     };
 }
 
-function buildSingleSourcePromptRender(originalText, items, settings, aiSettings, promptTemplate) {
+function buildSingleSourcePromptRender(originalText, items, settings, aiSettings, promptTemplate, scope) {
     const payload = buildCompactPromptPayload(items);
     const annotatedSource = buildAnnotatedSource(
         originalText,
@@ -174,7 +161,7 @@ function buildSingleSourcePromptRender(originalText, items, settings, aiSettings
         settings,
         aiSettings.maxContextChars,
         payload.ruleIdsByItem,
-        aiSettings
+        aiSettings, false, scope,
     );
     return finishPromptRender(items, annotatedSource, promptTemplate, payload);
 }
@@ -196,7 +183,7 @@ export function renderMultiItemPromptPure(requestItems, settings, aiSettings, pr
             settings,
             0,
             payload.ruleIdsByItem,
-            aiSettings,
+            { ...aiSettings, xmlScopeTag: item.xmlScopeTag ?? '' },
             true,
         );
         return `<content_item id="${itemIdentity}">\n${annotatedItemSource}\n</content_item>`;
@@ -204,8 +191,8 @@ export function renderMultiItemPromptPure(requestItems, settings, aiSettings, pr
     return finishPromptRender(rewriteItems, annotatedSource, promptTemplate, payload).prompt;
 }
 
-export function renderPrompt(originalText, items, settings, aiSettings, promptTemplate = getGlobalPromptTemplate(aiSettings)) {
-    const result = buildSingleSourcePromptRender(originalText, items, settings, aiSettings, promptTemplate);
+export function renderPrompt(originalText, items, settings, aiSettings, promptTemplate = getGlobalPromptTemplate(aiSettings), scope) {
+    const result = buildSingleSourcePromptRender(originalText, items, settings, aiSettings, promptTemplate, scope);
     recordAiRewriteDebug('prompt-built', {
         promptLength: result.prompt.length,
         ...result.metrics,

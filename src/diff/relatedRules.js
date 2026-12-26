@@ -1,4 +1,5 @@
-import { advanceRegexLastIndex, buildSimpleWildcardPattern, compileRegexTarget } from '../rules/regex.js';
+import { buildSimpleTargetPattern } from '../rules/compile.js';
+import { advanceRegexLastIndex, compileRegexTarget } from '../rules/regex.js';
 
 const maxCandidateCount = 10;
 
@@ -96,12 +97,7 @@ function chooseStrongerEvidence(current, candidate) {
 
 function compileSimpleTarget(target = '') {
     try {
-        let escaped = String(target).replace(/[.+^$()[\]\\]/g, '\\$&');
-        escaped = escaped.replace(/\{([^}]+)\}/g, (_match, group) => {
-            return '(?:' + group.split(',').map(s => s.trim()).join('|') + ')';
-        });
-        escaped = escaped.replace(/\*/g, buildSimpleWildcardPattern());
-        const regex = new RegExp(escaped, 'gmu');
+        const regex = new RegExp(buildSimpleTargetPattern(target), 'gmu');
         if (regex.test('')) return null;
         regex.lastIndex = 0;
         return regex;

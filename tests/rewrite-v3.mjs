@@ -1,0 +1,348 @@
+import { clearAiRewriteDebugLog, getAiRewriteRuntimeLog, recordAiRewriteDebug } from '../src/aiRewrite/debug.js';
+import { test, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
+import { initAppContext } from '../src/host/appContext.js';
+import { bindHostLifecycleEvents } from '../src/host/lifecycleEvents.js';
+import { generationLifecycle } from '../src/host/generationLifecycle.js';
+import { streamingRuntimeState } from '../src/host/streamingState.js';
+import { extensionName, defaultSettings } from '../src/settings/defaults.js';
+import { markRulesDataDirty } from '../src/rules/state.js';
+import { compileProcessors, countScopedProcessorMatches, applyScopedCompiledReplacements } from '../src/rules/engine.js';
+import { getMessageDiffMeta } from '../src/diff/messageMeta.js';
+import { collectAiMatches, collectAiXmlScopeSegments } from '../src/aiRewrite/matching.js';
+import { resetAiRewriteRuntimeState, runAiRewriteForMessageNow } from '../src/aiRewrite/runtime.js';
+
+const rule = (target, replacement, rewriteMode = 'program', mode = 'text') => ({
+    enabled: true, mode, rewriteMode, targets: [target], replacements: replacement ? [replacement] : [],
+});
+let settings, host, chat, proc, emit, prompts, saves;
+const stub = { length: 0 };
+globalThis.$ = () => stub;
+globalThis.document = { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
+    documentElement: { setAttribute() {} }, createDocumentFragment: () => ({ appendChild() {} }) };
+globalThis.window = { addEventListener() {} };
+
+beforeEach(() => {
+    settings = structuredClone(defaultSettings);
+    settings.logLevel = 0;
+    settings.rules = [{ name: 'test', enabled: true, subRules: [rule('极其', '', 'ai'), rule('普通', '已处理')] }];
+    Object.assign(settings.aiRewrite, { enabled: true, autoTriggerEnabled: true, model: 'test', apiKey: 'test-key',
+        baseUrl: 'https://fixture.invalid', xmlScopeTag: 'content', protectXmlComments: true, maxRetries: 0, promptTemplate: '{{annotatedSource}}' });
+    prompts = []; saves = []; chat = [];
+    host = { chat, chatId: 'A', updateMessageBlock() {}, saveChat() { saves.push({ id: this.chatId, text: chat.at(-1)?.mes }); } };
+    const names = 'GENERATION_STARTED STREAM_TOKEN_RECEIVED GENERATION_ENDED GENERATION_STOPPED MESSAGE_RECEIVED MESSAGE_EDITED MESSAGE_SWIPED MESSAGE_DELETED MESSAGE_SWIPE_DELETED CHAT_CHANGED'.split(' ');
+    const listeners = new Map();
+    const on = (name, listener) => listeners.set(name, listener);
+    emit = (name, ...args) => listeners.get(name)(...args);
+    initAppContext({ chat, getStreamingProcessor: () => proc, getSillyTavernContext: () => host,
+        extension_settings: { [extensionName]: settings }, eventSource: { on, makeFirst: on, makeLast: on },
+        event_types: Object.fromEntries(names.map(name => [name, name])), saveSettingsDebounced() {} });
+    markRulesDataDirty();
+    bindHostLifecycleEvents();
+    globalThis.TavernHelper = { async generateRaw(config) {
+        const prompt = config.ordered_prompts[0].content;
+        prompts.push(prompt);
+        return JSON.stringify(Object.fromEntries([...prompt.matchAll(/<rewrite_target id="([^"]+)"/g)].map(m => [m[1], '改完。'])));
+    } };
+});
+afterEach(() => {
+    generationLifecycle.cancelActive('chat-changed');
+    resetAiRewriteRuntimeState();
+    streamingRuntimeState.isStreamingGeneration = false;
+    delete globalThis.TavernHelper;
+});
+
+function start(text, mode = 'normal') {
+    emit('GENERATION_STARTED', mode, {}, false);
+    if (mode !== 'continue') chat.push({ mes: text, is_user: false, extra: {} });
+    proc = { type: mode, async onProgressStreaming(i, value) { chat[i].mes = value; },
+        async finalizeIntermediaryMessage(i, value) { await this.onProgressStreaming(i, value, true); } };
+    emit('STREAM_TOKEN_RECEIVED');
+    return chat.at(-1);
+}
+async function finish(text, stream = true) {
+    if (stream) await proc.finalizeIntermediaryMessage(chat.length - 1, text, { deferEmit: true });
+    emit('MESSAGE_RECEIVED', chat.length - 1, proc.type);
+    emit('GENERATION_ENDED', chat.length);
+    await delay(15);
+}
+
+for (const stream of [false, true]) for (const [enabled, auto] of [[false, false], [false, true], [true, false]]) {
+    test(`AI disabled: stream=${stream}, enabled=${enabled}, auto=${auto}`, async () => {
+        Object.assign(settings.aiRewrite, { enabled, autoTriggerEnabled: auto });
+        const msg = start('<content>极其清晰。普通。</content>');
+        await finish(msg.mes, stream);
+        assert.equal(msg.mes, '<content>极其清晰。已处理。</content>');
+        assert.deepEqual(prompts, []);
+    });
+}
+
+test('streaming preview never commits AI matches outside the XML body', async () => {
+    const msg = start('极其外部。<content>普通。</content>');
+    await finish(msg.mes);
+    assert.equal(msg.mes, '极其外部。<content>已处理。</content>');
+    assert.deepEqual(prompts, []);
+});
+
+for (const early of [false, true]) test('full-source positions, protected parent and MVU: early=' + early, async () => {
+    settings.scopeTags = [{ startTag: '<think>', endTag: '</think>', enabled: true }];
+    const secret = '<think><content>极其保密。</content></think>';
+    const variable = '<UpdateVariable>变量内容</UpdateVariable>';
+    const original = secret + '<content>' + variable + '极其公开。普通。</content>';
+    const msg = start(original);
+    if (early) {
+        await proc.onProgressStreaming(0, original, false);
+        await delay(15);
+        assert.equal(msg.mes, original);
+    }
+    await finish(original, early);
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0], /极其公开/);
+    assert.doesNotMatch(prompts[0], /极其保密|变量内容/);
+    assert.equal(msg.mes, secret + '<content>' + variable + '改完。已处理。</content>');
+    assert.equal(getMessageDiffMeta(msg)?.originalMes, original);
+});
+
+test('unclosed comment is fully redacted even if it ends in three characters', async () => {
+    chat.push({ mes: '<content>极其清晰。</content><!--私密词', is_user: false });
+    await runAiRewriteForMessageNow(0, { manual: true });
+    assert.equal(prompts.length, 1);
+    assert.doesNotMatch(prompts[0], /私密词/);
+});
+
+test('Luker truncated middle round is preview only, the merged text is committed once', async () => {
+    settings.rules[0].subRules = [rule('old','old!')];
+    const msg = start('old');
+    await proc.finalizeIntermediaryMessage(0, 'old', { suppressEmit: true, deferEmit: true });
+    assert.equal(msg.mes, 'old');
+    assert.equal(getMessageDiffMeta(msg), null);
+    assert.equal(saves.length, 0);
+    start('oldtail', 'continue');
+    await finish(msg.mes + 'tail');
+    assert.equal(msg.mes, 'old!tail');
+    assert.equal(getMessageDiffMeta(msg).originalMes, 'oldtail');
+});
+
+test('nested identical XML names select the full outer body', () => {
+    const text = '<content>甲。<content>乙。</content>丙。</content>';
+    assert.deepEqual(collectAiXmlScopeSegments(text, settings.aiRewrite).map(s => text.slice(s.start,s.end)), ['甲。<content>乙。</content>丙。']);
+});
+
+test('whole-message AI rewrites preserve XML boundaries and attributes without final punctuation', async () => {
+    settings.aiRewrite.xmlScopeTag = '';
+    const text = '<content>他极其认真。</content><正文 id="a>b">极其清晰<br/>极其明亮</正文>';
+    const msg = { mes: text, is_user: false };
+    chat.push(msg);
+    await runAiRewriteForMessageNow(0, { manual: true });
+    assert.equal(msg.mes, '<content>改完。</content><正文 id="a>b">改完。<br/>改完。</正文>');
+    assert.equal(getMessageDiffMeta(msg).originalMes, text);
+    assert.match(prompts[0], /<content><rewrite_target [^>]+>他极其认真。<\/rewrite_target><\/content>/);
+});
+
+test('streaming AI leaves nested opening and closing tags in the source', async () => {
+    const text = '<content>甲。<content id="a">极其清晰。</content>极其明亮。</content>';
+    const msg = start(text);
+    await proc.onProgressStreaming(0, text, false);
+    await finish(text);
+    assert.equal(prompts.length, 1);
+    assert.equal(msg.mes, '<content>甲。<content id="a">改完。</content>改完。</content>');
+});
+
+test('a match in an XML attribute alone never triggers AI', () => {
+    const text = "<label title='a > 极其'>内容</label><极其/>";
+    assert.deepEqual(collectAiMatches(text, settings, { xmlScopeTag: '' }), []);
+});
+
+for (const [pattern, body] of [
+    ['[^。—]+—+[^。]*', '🙂她转过身——下一句话却没有说出口'],
+    ['[^。]*?不是[^。]*?而是[^。]*', '她不是因为害怕，而是因为天气太冷了'],
+]) test('a broad leading class starts at each XML body: ' + pattern, () => {
+    settings.rules[0].subRules = [rule(pattern, '', 'ai', 'regex')];
+    const source = '开头<content>' + body + '。</content>旁白<content>' + body + '。</content>';
+    const hits = collectAiMatches(source, settings, settings.aiRewrite);
+    assert.deepEqual(hits.map(h => h.matchedText), [body, body]);
+    assert.deepEqual(hits.map(h => h.start), [source.indexOf(body), source.lastIndexOf(body)]);
+});
+for (const mode of ['protect', 'cleanse-inside']) test('count, execution and AI use the same complete ranges after a broken tag: ' + mode, () => {
+    settings.scopeTagMode = mode;
+    settings.scopeTags = ['a','b'].map(n => ({ startTag: '<'+n+'>',endTag:'</'+n+'>',enabled:true }));
+    settings.rules[0].subRules = [rule('秘密','公开'),rule('秘密','公开','ai')];
+    const text = '<a>残缺<b>秘密</b>';
+    const expected = mode === 'protect' ? 0 : 1;
+    const processors = compileProcessors(settings.rules).dataProcessors;
+    assert.equal(countScopedProcessorMatches(text, processors, settings), expected);
+    assert.equal(applyScopedCompiledReplacements(text, processors, settings), expected ? text.replace('秘密','公开') : text);
+    assert.equal(collectAiMatches(text, settings, {xmlScopeTag:''}).length, expected);
+});
+test('zero-width matches are never replacements, valid alternatives still work', () => {
+    settings.rules[0].subRules = [rule('(?=他说)|真','很','program','regex')];
+    const processors = compileProcessors(settings.rules).dataProcessors;
+    assert.equal(applyScopedCompiledReplacements('他说真好',processors), '他说很好');
+});
+for (const target of ['甲|乙', '{甲*,乙}']) test('same wildcard grammar with or without the dictionary: '+target, () => {
+    settings.rules[0].subRules = [rule(target,'X','program','simple')];
+    const apply = useZhVariantCompat => applyScopedCompiledReplacements('甲说，乙',compileProcessors(settings.rules,{useZhVariantCompat}).dataProcessors);
+    assert.equal(apply(true), apply(false));
+});
+
+test('Luker deferred receipt never saves before host append, even after an early AI answer', async () => {
+    const msg = start('<content>极其清晰。普通。</content>');
+    await proc.onProgressStreaming(0, msg.mes, false);
+    await delay(20);
+    assert.equal(generationLifecycle.getActive().requestState, 'waiting');
+    await proc.finalizeIntermediaryMessage(0, msg.mes, { deferEmit: true });
+    assert.deepEqual(saves, []);
+    assert.equal(getMessageDiffMeta(msg), null);
+    assert.equal(msg.mes, '<content>极其清晰。普通。</content>');
+    emit('MESSAGE_RECEIVED', 0, 'normal');
+    emit('MESSAGE_RECEIVED', 0, 'normal');
+    assert.equal(msg.mes, '<content>改完。已处理。</content>');
+    assert.deepEqual(saves, [{ id: 'A', text: msg.mes }]);
+    assert.equal(prompts.length, 1);
+});
+
+test('a pending answer is discarded when the user disables AI before finalization', async () => {
+    const msg = start('<content>极其清晰。普通。</content>');
+    await proc.onProgressStreaming(0, msg.mes, false);
+    await delay(15);
+    settings.aiRewrite.enabled = false;
+    await finish(msg.mes);
+    assert.equal(msg.mes, '<content>极其清晰。已处理。</content>');
+    assert.equal(prompts.length, 1);
+    assert.equal(getMessageDiffMeta(msg).aiMes, null);
+});
+
+for (const event of ['MESSAGE_EDITED', 'MESSAGE_SWIPED', 'MESSAGE_DELETED', 'CHAT_CHANGED']) {
+    test(event + ' discards late AI results without overwriting live text', async () => {
+        let resolve;
+        const pending = new Promise(done => { resolve = done; });
+        let called = 0;
+        globalThis.TavernHelper.generateRaw = () => { called++; return pending; };
+        const msg = start('<content>极其清晰。</content>');
+        await finish(msg.mes);
+        assert.equal(called, 1);
+        msg.mes = '手动修改';
+        if (event === 'CHAT_CHANGED') host.chatId = 'B';
+        if (event === 'MESSAGE_DELETED') chat.splice(0, 1);
+        emit(event, 0);
+        resolve('{"hit-1":"不应覆盖"}');
+        await delay(10);
+        assert.equal(msg.mes, '手动修改');
+        assert.deepEqual(saves, []);
+    });
+}
+
+test('a delayed response commits after the host receipt and preserves a later variable suffix', async () => {
+    let resolve;
+    const pending = new Promise(done => { resolve = done; });
+    globalThis.TavernHelper.generateRaw = () => pending;
+    const msg = start('<content>极其清晰。普通。</content>');
+    await finish(msg.mes);
+    const tail = '<UpdateVariable>状态</UpdateVariable><StatusPlaceHolderImpl/>';
+    msg.mes += tail;
+    resolve('{"hit-1":"清晰。"}');
+    await delay(15);
+    assert.equal(msg.mes, '<content>清晰。已处理。</content>' + tail);
+    assert.equal(saves.length, 1);
+});
+
+test('a changed target never receives a stale AI result or drops an independent ordinary rule', async () => {
+    const msg = start('<content>极其清晰。普通。</content>');
+    await proc.onProgressStreaming(0, msg.mes, false);
+    await delay(15);
+    await finish('<content>换了一句。普通。</content>');
+    assert.equal(msg.mes, '<content>换了一句。已处理。</content>');
+    assert.equal(getMessageDiffMeta(msg).aiMes, null);
+});
+
+test('an unfinished protected parent never exposes a nested body in an early request', async () => {
+    settings.scopeTags = [{ startTag: '<think>', endTag: '</think>', enabled: true }];
+    const msg = start('<content>极其公开。</content><think><content>极其保密。</content>');
+    await proc.onProgressStreaming(0, msg.mes, false);
+    await delay(15);
+    assert.equal(prompts.length, 1);
+    assert.doesNotMatch(prompts[0], /保密/);
+    await finish(msg.mes + '</think>');
+    assert.equal(msg.mes, '<content>改完。</content><think><content>极其保密。</content></think>');
+});
+
+test('random ordinary choices stay stable while temporary AI marks never become the final text', async t => {
+    settings.aiRewrite.enabled = false;
+    settings.rules[0].subRules[1].replacements = ['甲', '乙'];
+    const random = t.mock.method(Math, 'random', () => 0);
+    const msg = start('普通极其');
+    await proc.onProgressStreaming(0, msg.mes, false);
+    assert.equal(generationLifecycle.getActive().streamingFrame.programText, '甲极其');
+    random.mock.mockImplementation(() => 0.99);
+    await finish(msg.mes);
+    assert.equal(msg.mes, '甲极其');
+});
+
+test('a failed group retries alone; completed groups are not sent again', async () => {
+    Object.assign(settings.aiRewrite, { maxItemsPerRequest: 1, maxRetries: 1 });
+    chat.push({ is_user:false, mes:'<content>极其明亮。极其清晰。</content>' });
+    const calls = [];
+    globalThis.TavernHelper.generateRaw = async config => {
+        const id = /rewrite_target id="([^"]+)"/.exec(config.ordered_prompts[0].content)[1];
+        calls.push(id);
+        if (calls.length === 2) throw Error('transient');
+        return JSON.stringify({[id]:'改完。'});
+    };
+    await runAiRewriteForMessageNow(0, {manual:true});
+    assert.deepEqual(calls, ['hit-1','hit-2','hit-2']);
+    assert.equal(chat[0].mes, '<content>改完。改完。</content>');
+});
+
+test('credentials echoed by a failing helper never reach console or notifications', async t => {
+    const output = [];
+    settings.logLevel = 2;
+    t.mock.method(console, 'warn', (...args) => output.push(args.map(String).join(' ')));
+    t.after(() => { delete globalThis.toastr; });
+    globalThis.toastr = { warning: value => output.push(value), error: value => output.push(value), info() {} };
+    globalThis.TavernHelper.generateRaw = async cfg => { throw new Error('authentication: ' + cfg.custom_api.key); };
+    chat.push({ is_user:false, mes:'<content>极其明亮。</content>' });
+    await runAiRewriteForMessageNow(0, {manual:true});
+    assert.ok(output.some(text => text.includes('[REDACTED]')));
+    assert.ok(!output.join(' ').includes('test-key'));
+});
+
+test('non-streaming events do not save until the host has appended the first swipe', async () => {
+    emit('GENERATION_STARTED', 'normal', {}, false);
+    const msg = { mes:'<content>极其清晰。普通。</content>', is_user:false };
+    chat.push(msg);
+    emit('MESSAGE_RECEIVED', 0, 'normal');
+    msg.swipe_id = 0;
+    msg.swipes = [msg.mes];
+    await delay(20);
+    assert.equal(saves.length, 0, 'a host append is still pending');
+    assert.equal(msg.mes, '<content>改完。已处理。</content>');
+    assert.equal(msg.swipes[0], msg.mes);
+    emit('GENERATION_ENDED', chat.length);
+    assert.deepEqual(saves, [{id:'A', text:msg.mes}]);
+});
+
+test('diagnostics batch storage writes and cancel the queued flush on clear', t => {
+    const old = Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+    t.mock.timers.enable({apis:['setTimeout']});
+    const writes = [];
+    Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+        setItem(key){writes.push(key)},removeItem(){},getItem(){return null},
+    }});
+    t.after(()=>{
+        clearAiRewriteDebugLog();
+        if(old) Object.defineProperty(globalThis,'localStorage',old);
+        else delete globalThis.localStorage;
+    });
+    clearAiRewriteDebugLog();
+    for (let i=0;i<100;i++) recordAiRewriteDebug('fetch-start', {index:i});
+    assert.equal(getAiRewriteRuntimeLog().length,100);
+    assert.equal(writes.length,0);
+    t.mock.timers.tick(100);
+    assert.equal(writes.length,2);
+    recordAiRewriteDebug('fetch-response');
+    clearAiRewriteDebugLog();
+    t.mock.timers.tick(200);
+    assert.equal(writes.length,2);
+    assert.deepEqual(getAiRewriteRuntimeLog(),[]);
+});

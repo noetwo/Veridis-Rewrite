@@ -1,5 +1,5 @@
+import { analyzeAiScope } from '../aiRewrite/scope.js';
 import {
-    applyAiProgramFallbackMatches,
     buildRewriteItems,
     materializeProjectedRewriteItems,
     resolveRewriteTrackedRanges,
@@ -46,28 +46,25 @@ export function processDeepCleanProgramCandidates(input, contentItems, scanResul
         const originalText = String(item.originalText || '');
         if (input.processingMode === 'program') {
             if (item.programEligible !== true) continue;
-            const programSource = applyAiProgramFallbackMatches(
-                originalText,
-                collectDeepCleanAiMatches(input, item, compiledSemantics),
-            );
-            const programCandidate = buildDeepCleanProgramText(input, item, compiledSemantics, programSource);
+            const programCandidate = buildDeepCleanProgramText(input, item, compiledSemantics, originalText);
             if (programCandidate !== originalText) proposedResults.push({ itemIndex, programCandidate });
             continue;
         }
 
         const settings = createDeepCleanMatcherSettings(input);
         const aiSettings = getDeepCleanItemAiScopeSettings(input, item);
+        const scope = analyzeAiScope(originalText, settings, aiSettings);
         const matches = item.aiEligible === true
-            ? collectDeepCleanAiMatches(input, item, compiledSemantics, settings)
+            ? collectDeepCleanAiMatches(input, item, compiledSemantics, settings, scope)
             : [];
         const originalRewriteItems = buildRewriteItems(
             originalText,
             matches,
             settings,
             aiSettings,
-            { createId: (targetIndex) => `item-${itemIndex}-hit-${targetIndex + 1}` },
+            { scope, createId: (targetIndex) => `item-${itemIndex}-hit-${targetIndex + 1}` },
         );
-        const resolved = resolveRewriteTrackedRanges(originalText, originalRewriteItems, aiSettings);
+        const resolved = resolveRewriteTrackedRanges(originalText, originalRewriteItems, aiSettings, scope.segments);
         if (!resolved.valid) {
             throw new Error(`Deep Clean Original AI target identity is invalid: ${resolved.failedItemId}`);
         }

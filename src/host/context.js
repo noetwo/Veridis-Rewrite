@@ -72,7 +72,8 @@ export function getCurrentChatIdentity() {
     ];
     for (const candidate of hostCandidates) {
         if (candidate !== null && candidate !== undefined && String(candidate).trim()) {
-            return `host:${String(candidate).trim()}`;
+            const owner = hostContext.groupId ?? hostContext.characters?.[hostContext.characterId]?.avatar ?? '';
+            return `host:${owner}:${String(candidate).trim()}`;
         }
     }
 
@@ -97,7 +98,7 @@ export function getCurrentCharacterContext() {
     if (!character || !name) {
         return { key: '', name: '无当前角色' };
     }
-    return { key: `chid:${String(characterId).trim()}`, name };
+    return { key: character.avatar ? `avatar:${character.avatar}` : `chid:${String(characterId).trim()}`, name };
 }
 
 export function getCurrentChatCompletionPresetName() {

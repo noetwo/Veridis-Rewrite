@@ -6,9 +6,8 @@ import { user_avatar } from "../../../personas.js";
 import { world_info, worldInfoCache } from "../../../world-info.js";
 import { applyStreamFadeIn } from "../../../util/stream-fadein.js";
 
-import { aiRewritePromptProtocolVersion, defaultAiRewriteSettings, defaultSettings, extensionName, modifiedExtensionName, legacyExtensionName, normalizeAiSamplingSettings, normalizeDiffTrackedMessageLimit } from './src/settings/defaults.js';
+import { extensionName } from './src/settings/defaults.js';
 import { initAppContext } from './src/host/appContext.js';
-import { markRulesDataDirty } from './src/rules/state.js';
 import { logger } from './src/log.js';
 import { bindEvents } from './src/events.js';
 import { initRealtimeInterceptor } from './src/host/lifecycleEvents.js';
@@ -17,16 +16,11 @@ import { setupUI } from './src/ui/shell.js';
 import { updateToolbarUI } from './src/presets/view.js';
 import { applyCharacterPresetBinding } from './src/presets/application.js';
 import { showRiskConfirmModal } from './src/ui/notifications.js';
-import { cleanupInvalidPresetBindings } from './src/presets/bindings.js';
 import { performGlobalChatMaintenance } from './src/chat/cleanse.js';
-import { buildPresetEntry, getCurrentPresetAiRewriteSettings, getPresetAiRewriteSettings, getPresetRules } from './src/presets/model.js';
-import { normalizeRuleActivationSafety } from './src/rules/model.js';
-import { mergeScopeTagsWithBuiltins, normalizeScopeTagBuiltinDismissedList, normalizeScopeTagCollapsedGroupList, normalizeScopeTagGroupList } from './src/scope/model.js';
 import { isTauriTavernHost, waitForTauriTavernReady } from './src/integrations/tauriTavern.js';
 import { isBaiBaiToolkitInstalled } from './src/integrations/baiBai.js';
 import { isLoreFrameInstalled } from './src/integrations/loreFrame.js';
-import { normalizeZhVariantSettings, restoreZhDictionaryPackageFromCache } from './src/zh/dictionary.js';
-import { createDefaultSettings, ensureSettingsShape, maybeCopyLegacySettings, maybeImportModifiedSettingsIntoSharedNamespace, migrateOldData, needsCustomGlobalPromptMigrationConfirmation, resolveCustomGlobalPromptMigration } from './src/settings/migration.js';
+import { createDefaultSettings, maybeCopyLegacySettings, maybeImportModifiedSettingsIntoSharedNamespace, migrateOldData, needsCustomGlobalPromptMigrationConfirmation, resolveCustomGlobalPromptMigration } from './src/settings/migration.js';
 import { syncComposerButtonScript } from './src/aiRewrite/composerButton.js';
 import { readExtensionManifest } from './src/host/extensionManifest.js';
 import { resolveExtensionIdentity } from './src/host/extensionIdentity.js';
@@ -68,7 +62,6 @@ jQuery(() => {
     maybeImportModifiedSettingsIntoSharedNamespace();
     maybeCopyLegacySettings();
     migrateOldData();
-    ensureSettingsShape();
 
     const boot = createRetryableBoot(async () => {
         await waitForTauriTavernReady();
@@ -91,8 +84,6 @@ jQuery(() => {
         applyCharacterPresetBinding(true);
         performGlobalChatMaintenance();
         logger.info('[屏蔽词净化助手] 启动初始化完成');
-        // The host already checks extension updates. Do not occupy another same-origin
-        // connection with a potentially slow Git lookup while chat/memory is loading.
     }, (error) => {
         logger.error('[屏蔽词净化助手] 启动初始化失败', error);
         globalThis.toastr?.error?.('词汇映射初始化失败，请刷新页面重试。');

@@ -1,15 +1,10 @@
 import { renderMultiItemPromptPure } from '../aiRewrite/planning.js';
-import { collectAiXmlScopeSegments } from '../aiRewrite/matching.js';
-import { buildAiRewriteGenerateRawConfig } from '../aiRewrite/generation.js';
+import { analyzeAiScope, isEditableRange } from '../aiRewrite/scope.js';
 import { getPresetAiRewriteSettings } from '../presets/model.js';
 import { getDeepCleanItemAiScopeSettings } from './scan.js';
 
 const normalSourceLimit = 40_000;
 const completePromptLimit = 50_000;
-
-function isMessageItem(item) {
-    return item?.kind === 'user-message' || item?.kind === 'assistant-swipe';
-}
 
 function getFrozenPromptSettings(input) {
     const aiSettings = getPresetAiRewriteSettings(input.preset);
@@ -29,45 +24,11 @@ function getPromptScopeSettings(input) {
     };
 }
 
-function getItemAiSettings(input, item, promptSettings) {
-    return {
-        ...promptSettings,
-        ...getDeepCleanItemAiScopeSettings(input, item),
-    };
-}
-
-function projectBodyRequestSource(source, rewriteItems, aiSettings) {
-    const segments = collectAiXmlScopeSegments(source, aiSettings);
-    if (segments.length === 0) return null;
-
-    let requestSource = '';
-    const projectedItems = [];
-    segments.forEach((segment, segmentIndex) => {
-        if (segmentIndex > 0) requestSource += '\n';
-        const projectedOuterStart = requestSource.length;
-        requestSource += source.slice(segment.outerStart, segment.outerEnd);
-        const offset = projectedOuterStart - segment.outerStart;
-        rewriteItems.forEach((item) => {
-            if (item.start < segment.start || item.end > segment.end) return;
-            projectedItems.push({
-                ...item,
-                segmentIndex,
-                relativeStart: item.start - segment.start,
-                start: item.start + offset,
-                end: item.end + offset,
-            });
-        });
-    });
-
-    if (projectedItems.length !== rewriteItems.length) return null;
-    return { requestSource, rewriteItems: projectedItems, sourceSegments: segments };
-}
-
 function createPlanningContext(run) {
     return {
         input: run.input,
         contentItems: run.contentItems,
-        programProposedResults: Array.isArray(run.programProposedResults) ? run.programProposedResults : [],
+        programResults: new Map((run.programProposedResults || []).map(result => [result.itemIndex, result])),
         promptSettings: getFrozenPromptSettings(run.input),
         promptScopeSettings: getPromptScopeSettings(run.input),
     };
@@ -77,43 +38,32 @@ function buildRequestItem(context, itemIndex) {
     const item = context.contentItems[itemIndex];
     if (!item || item.aiEligible !== true || item.protectionReason) return null;
 
-    const programResult = context.programProposedResults.find((entry) => entry?.itemIndex === itemIndex);
+    const programResult = context.programResults.get(itemIndex);
     const effectiveSource = String(programResult?.programCandidate ?? item.originalText ?? '');
     const programRewriteItems = Array.isArray(programResult?.rewriteItems) ? programResult.rewriteItems : [];
     if (programRewriteItems.length === 0) return null;
 
-    const itemAiSettings = getItemAiSettings(context.input, item, context.promptSettings);
-    const bodyScoped = isMessageItem(item) && context.input.messageAiScope !== 'whole-message';
-    const projection = bodyScoped
-        ? projectBodyRequestSource(effectiveSource, programRewriteItems, itemAiSettings)
-        : {
-            requestSource: effectiveSource,
-            rewriteItems: programRewriteItems.map((rewriteItem) => ({
-                ...rewriteItem,
-                segmentIndex: 0,
-                relativeStart: rewriteItem.start,
-            })),
-            sourceSegments: [{ start: 0, end: effectiveSource.length }],
-        };
-    if (!projection || projection.rewriteItems.length === 0) return null;
-
-    return {
-        itemIndex,
-        requestSource: projection.requestSource,
-        rewriteItems: projection.rewriteItems,
-        sourceSegments: projection.sourceSegments,
-    };
+    // Retain the full source until redaction; a protected parent may surround a body tag.
+    const aiSettings = getDeepCleanItemAiScopeSettings(context.input, item);
+    const scope = analyzeAiScope(effectiveSource, context.promptScopeSettings, aiSettings);
+    const rewriteItems = [];
+    for (const target of programRewriteItems) {
+        if (!isEditableRange(scope, target.start, target.end)) continue;
+        const segment = scope.segments.find(s => target.start >= s.start && target.end <= s.end);
+        if (segment) rewriteItems.push({ ...target, segmentIndex: segment.index, relativeStart: target.start - segment.start });
+    }
+    if (!rewriteItems.length) return null;
+    return { itemIndex, requestSource: effectiveSource, xmlScopeTag: aiSettings.xmlScopeTag, rewriteItems,
+        sourceSegments: scope.segments };
 }
 
 function renderRequestItems(context, requestItems) {
-    const prompt = renderMultiItemPromptPure(
+    return renderMultiItemPromptPure(
         requestItems,
         context.promptScopeSettings,
         context.promptSettings,
         context.promptSettings.promptTemplate,
     );
-    return buildAiRewriteGenerateRawConfig(prompt, context.promptSettings)
-        .ordered_prompts[0].content;
 }
 
 export function renderDeepCleanAiRequest(run, request) {

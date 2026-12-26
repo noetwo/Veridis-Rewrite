@@ -3,8 +3,8 @@ import { markPresetsUiDirty } from '../presets/state.js';
 // Owns final Program and streaming processor sets under one invalidation boundary.
 // Persisted Rules remain in extension settings.
 export const programRuntimeState = {
-    activeProcessors: [],
-    streamingProcessors: [],
+    compiled: null,
+    rules: null,
     isRegexDirty: true,
 };
 

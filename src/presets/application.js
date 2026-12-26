@@ -9,30 +9,17 @@ import { markRulesDataDirty } from '../rules/state.js';
 import { presetsRuntimeState } from './state.js';
 import { logger } from '../log.js';
 import { getCurrentCharacterContext, getCurrentChatCompletionPresetName } from '../host/context.js';
-import { deepClone } from './model.js';
+import { deepClone, getPresetRules } from './model.js';
 import { renderTags } from '../rules/view.js';
-import { getPresetRules } from './model.js';
-import { getPresetForCharacter } from './bindings.js';
+import { getPresetForCharacter, migrateCharacterBindings } from './bindings.js';
 import { refreshCharacterBindingUI, updateToolbarUI } from './view.js';
-
-function normalizeRulesForPresetComparison(rules) {
-    return (Array.isArray(rules) ? rules : []).map((rule) => {
-        const normalized = deepClone(rule || {});
-        return normalized;
-    });
-}
-
-function hasPresetContentChanges(currentRules, savedPresetEntry) {
-    return JSON.stringify(normalizeRulesForPresetComparison(currentRules))
-        !== JSON.stringify(normalizeRulesForPresetComparison(getPresetRules(savedPresetEntry)));
-}
 
 export function hasActivePresetUnsavedChanges() {
     const { extension_settings } = getAppContext();
     const settings = extension_settings[extensionName];
     const active = settings.activePreset;
     if (!active) return false;
-    return hasPresetContentChanges(settings.rules || [], settings.presets[active] || []);
+    return JSON.stringify(settings.rules || []) !== JSON.stringify(getPresetRules(settings.presets[active]));
 }
 
 export function applyPresetByName(name, options = {}) {
@@ -61,9 +48,17 @@ export function applyCharacterPresetBinding(force = false) {
     if (!force && !bindingContextChanged) return;
     presetsRuntimeState.lastPresetBindingSignature = bindingSignature;
 
+    migrateCharacterBindings();
+    const settings = extension_settings[extensionName];
     const presetName = getPresetForCharacter(context.key, { chatCompletionPresetName });
-    if (presetName && presetName !== extension_settings[extensionName].activePreset) {
-        applyPresetByName(presetName, { skipRender: true });
+    if (presetName && presetName !== settings.activePreset) {
+        const edited = settings.activePreset ? hasActivePresetUnsavedChanges() : settings.rules?.length > 0;
+        if (edited) {
+            if (bindingContextChanged) globalThis.toastr?.warning?.('当前规则尚未存档，已保留修改并暂停自动切换预设。');
+        } else {
+            applyPresetByName(presetName);
+            return;
+        }
     }
     refreshCharacterBindingUI();
 }

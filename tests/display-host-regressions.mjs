@@ -509,3 +509,16 @@ test('实时拦截器在 DOM 观察器初始化失败后仅重试未完成部分
         Object.assign(generationLifecycle, lifecycleConfiguration);
     }
 });
+
+test('a queued background save cannot run against a different chat with the same backing array', t => {
+    t.mock.timers.enable({ apis:['setTimeout'] });
+    const saved = [];
+    host.saveChat = () => saved.push(host.chatId);
+    queueIncrementalChatSave();
+    host.chatId = 'B';
+    t.mock.timers.tick(600);
+    assert.deepEqual(saved, []);
+    queueIncrementalChatSave();
+    t.mock.timers.tick(600);
+    assert.deepEqual(saved, ['B']);
+});

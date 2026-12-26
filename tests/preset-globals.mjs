@@ -1,3 +1,4 @@
+import { getPresetBindingInspection, updateBoundAvatar } from '../src/presets/bindings.js';
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import { initAppContext } from '../src/host/appContext.js';
@@ -105,4 +106,32 @@ test('character binding and reload-style reapplication keep saved globals', () =
     const reloaded = JSON.parse(JSON.stringify(settings));
     Object.assign(settings, reloaded);
     applyCharacterPresetBinding(true); assert.deepEqual(settings.aiRewrite, initialAi);
+});
+
+test('bindings follow the avatar after reorder, rename and deletion', () => {
+    const host = { characterId: 0, characters: [{name:'甲',avatar:'a.png'}, {name:'乙',avatar:'b.png'}] };
+    initAppContext({ getSillyTavernContext: () => host });
+    settings.characterBindings = { 'chid:0': '新' };
+    applyCharacterPresetBinding(true);
+    assert.deepEqual(settings.characterBindings, { 'avatar:a.png': '新' });
+    applyPresetByName('旧', {skipRender:true});
+    host.characters.reverse();
+    applyCharacterPresetBinding(true);
+    assert.equal(settings.activePreset,'旧');
+    assert.deepEqual(getPresetBindingInspection().characterBindings, [{name:'甲',presetName:'新'}]);
+    updateBoundAvatar('a.png','c.png');
+    host.characters[1].avatar = 'c.png';
+    host.characterId = 1;
+    applyCharacterPresetBinding(true);
+    assert.equal(settings.activePreset,'新');
+    updateBoundAvatar('c.png');
+    assert.deepEqual(settings.characterBindings,{});
+});
+for (const active of ['旧','']) test('auto-switch keeps unsaved rules in ' + (active || 'temporary mode'), () => {
+    settings.characterBindings = { 'chid:0':'新' };
+    settings.activePreset = active;
+    settings.rules = rules('正在修改');
+    applyCharacterPresetBinding(true);
+    assert.equal(settings.activePreset, active);
+    assert.equal(settings.rules[0].name,'正在修改');
 });

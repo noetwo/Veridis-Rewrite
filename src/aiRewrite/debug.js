@@ -2,7 +2,6 @@
  * Owns AI rewrite diagnostic storage, export, and logging.
  */
 import { extensionName } from '../settings/defaults.js';
-import { aiRewriteState } from './state.js';
 import { logger } from '../log.js';
 import { formatLocalLogTime } from './logTime.js';
 import { renderLogRecords } from '../feedback/logRecords.js';
@@ -10,25 +9,20 @@ import { redactAiRequestCredentials } from './communicationMonitor.js';
 
 const debugLogStorageKey = `${extensionName}_ai_rewrite_debug_events`;
 const criticalDebugLogStorageKey = `${extensionName}_ai_rewrite_critical_debug_events`;
-const debugLogDomAttribute = 'data-veridis-ai-rewrite-debug-events';
 const debugLogLimit = 60;
 const criticalDebugLogLimit = 160;
 const criticalDebugStages = new Set([
-    'streaming-xml-end-detected',
-    'content-snapshot-frozen',
-    'task-built',
-    'popup-preparing',
-    'request-claimed',
-    'pre-run-validation',
+    'generation-created',
+    'task-ready',
     'run-start',
     'fetch-start',
     'fetch-response',
     'apply-deferred',
-    'response-deferred',
-    'final-cleanse-ready',
+    'request-error',
+    'run-error',
     'apply-start',
     'apply-success',
-    'atomic-commit',
+    'fallback-applied',
     'apply-skip',
     'task-cancelled',
     'popup-cleared',
@@ -83,7 +77,6 @@ const debugSourceDisplayLabels = {
     'ai-finalization': 'AI 终稿内程序净化',
     'ai-fallback': 'AI 回退程序净化',
     'shujuku-auto': '自动回调',
-    'shujuku-direct': '直接改写',
 };
 const compactDebugStageFields = {
     'program-commit': ['source', 'messageId', 'changedTargets', 'changedSwipeCount', 'beforeLength', 'afterLength'],
@@ -135,132 +128,60 @@ function sanitizeDebugValue(value, depth = 0) {
     return redactAiRequestCredentials(String(value));
 }
 
-function readStoredDebugEvents() {
+function loadEvents(key, limit) {
     try {
-        const raw = localStorage.getItem(debugLogStorageKey);
-        const parsed = JSON.parse(raw || '[]');
-        return Array.isArray(parsed) ? parsed : [];
-    } catch {
-        return [];
-    }
+        const data = JSON.parse(globalThis.localStorage?.getItem(key) || '[]');
+        return Array.isArray(data) ? data.filter(item => typeof item?.time === 'string' && typeof item?.stage === 'string').slice(-limit) : [];
+    } catch { return []; }
 }
 
-function readStoredCriticalDebugEvents() {
-    try {
-        const raw = localStorage.getItem(criticalDebugLogStorageKey);
-        const parsed = JSON.parse(raw || '[]');
-        return Array.isArray(parsed) ? parsed : [];
-    } catch {
-        return [];
+const recent = loadEvents(debugLogStorageKey, debugLogLimit);
+const critical = loadEvents(criticalDebugLogStorageKey, criticalDebugLogLimit);
+let flushTimer = null;
+
+function getMergedAiRewriteDebugEvents() {
+    const events = new Map();
+    // Start with the complete sequence so events sharing one millisecond keep their insertion order.
+    for (const event of [...recent, ...critical]) {
+        const id = [event.time, event.stage, JSON.stringify(event.details)].join('|');
+        events.set(id, event);
     }
+    const sorted = Array.from(events.values()).sort((a, b) => a.time.localeCompare(b.time));
+    try { globalThis.__veridisAiRewriteLog = sorted; } catch { /* Optional debugging surface. */ }
+    return sorted;
 }
 
-function writeStoredDebugEvents(events) {
+function flushLogs() {
+    if (flushTimer === null) return;
+    clearTimeout(flushTimer);
+    flushTimer = null;
     try {
-        localStorage.setItem(debugLogStorageKey, JSON.stringify(events.slice(-debugLogLimit)));
-    } catch {
-        // Ignore storage failures; console/runtime logs still work.
-    }
+        globalThis.localStorage?.setItem(debugLogStorageKey, JSON.stringify(recent));
+        globalThis.localStorage?.setItem(criticalDebugLogStorageKey, JSON.stringify(critical));
+    } catch { /* In-memory records remain available when storage is full or disabled. */ }
+    refreshMountedDebugDisplay(getMergedAiRewriteDebugEvents());
 }
 
-function writeStoredCriticalDebugEvents(events) {
-    try {
-        localStorage.setItem(criticalDebugLogStorageKey, JSON.stringify(events.slice(-criticalDebugLogLimit)));
-    } catch {
-        // Ignore storage failures; runtime logs still work.
-    }
-}
-
-function mergeDebugEvents(...groups) {
-    const seen = new Set();
-    return groups.flat().filter((event) => {
-        const key = `${event?.time}|${event?.stage}|${JSON.stringify(event?.details || {})}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-    }).sort((a, b) => String(a?.time || '').localeCompare(String(b?.time || '')));
-}
+globalThis.addEventListener?.('pagehide', flushLogs);
 
 export function recordAiRewriteDebug(stage, details = {}, level = 'info') {
-    const sanitizedDetails = sanitizeDebugValue(details);
     const event = {
         time: new Date().toISOString(),
         stage: redactAiRequestCredentials(String(stage || 'unknown')),
-        details: sanitizedDetails,
+        details: sanitizeDebugValue(details),
     };
-    const stateEvents = Array.isArray(aiRewriteState.debugEvents)
-        ? aiRewriteState.debugEvents
-        : [];
-    stateEvents.push(event);
-    aiRewriteState.debugEvents = stateEvents.slice(-debugLogLimit);
+    recent.push(event);
+    if (recent.length > debugLogLimit) recent.shift();
     if (criticalDebugStages.has(event.stage)) {
-        const criticalEvents = Array.isArray(aiRewriteState.criticalDebugEvents)
-            ? aiRewriteState.criticalDebugEvents
-            : [];
-        criticalEvents.push(event);
-        aiRewriteState.criticalDebugEvents = criticalEvents.slice(-criticalDebugLogLimit);
-        const storedCritical = readStoredCriticalDebugEvents();
-        storedCritical.push(event);
-        writeStoredCriticalDebugEvents(storedCritical);
+        critical.push(event);
+        if (critical.length > criticalDebugLogLimit) critical.shift();
     }
-    const exposedEvents = mergeDebugEvents(
-        aiRewriteState.debugEvents || [],
-        aiRewriteState.criticalDebugEvents || [],
-    );
-    try {
-        globalThis.__veridisAiRewriteLog = exposedEvents;
-    } catch {
-        // Ignore global exposure failures.
-    }
-    try {
-        document?.documentElement?.setAttribute?.(debugLogDomAttribute, JSON.stringify(exposedEvents));
-    } catch {
-        // Ignore DOM exposure failures; storage/console logs still work.
-    }
-    const stored = readStoredDebugEvents();
-    stored.push(event);
-    writeStoredDebugEvents(stored);
-    refreshMountedDebugDisplay(exposedEvents);
-    let summary = '';
-    try {
-        summary = JSON.stringify(sanitizedDetails);
-        if (summary.length > 700) summary = `${summary.slice(0, 700)}...`;
-    } catch {
-        summary = '';
-    }
-    const message = `[改写诊断] ${event.stage}${summary ? ` | ${summary}` : ''}`;
-    if (level === 'warn') logger.warn(message, event.details);
-    else if (level === 'error') logger.error(message, event.details);
-    else logger.info(message, event.details);
+    if (flushTimer === null) flushTimer = setTimeout(flushLogs, 100);
+    logger[level]?.('[改写诊断] ' + event.stage, event.details);
     return event;
 }
 
-export function recordAiRewriteRuntimeDebug(stage, details = {}, level = 'info') {
-    return recordAiRewriteDebug(stage, details, level);
-}
-
-function getMergedAiRewriteDebugEvents() {
-    const combined = mergeDebugEvents(
-        readStoredDebugEvents(),
-        aiRewriteState.debugEvents || [],
-        readStoredCriticalDebugEvents(),
-        aiRewriteState.criticalDebugEvents || [],
-    );
-    const seen = new Set();
-    const deduped = combined.filter((event) => {
-        const key = `${event.time}|${event.stage}|${JSON.stringify(event.details || {})}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-    }).slice(-(criticalDebugLogLimit + debugLogLimit));
-    aiRewriteState.debugEvents = deduped.slice(-debugLogLimit);
-    aiRewriteState.criticalDebugEvents = deduped
-        .filter(event => criticalDebugStages.has(event.stage))
-        .slice(-criticalDebugLogLimit);
-    writeStoredDebugEvents(aiRewriteState.debugEvents);
-    writeStoredCriticalDebugEvents(aiRewriteState.criticalDebugEvents);
-    return deduped;
-}
+export { recordAiRewriteDebug as recordAiRewriteRuntimeDebug };
 
 function formatDebugDisplayValue(value, field = '') {
     if (value === '') return '—';
@@ -416,18 +337,12 @@ export function getAiRewriteRuntimeLog() {
 }
 
 export function clearAiRewriteDebugLog() {
-    aiRewriteState.debugEvents = [];
-    aiRewriteState.criticalDebugEvents = [];
-    refreshMountedDebugDisplay([]);
+    clearTimeout(flushTimer);
+    flushTimer = null;
+    recent.length = critical.length = 0;
+    refreshMountedDebugDisplay(getMergedAiRewriteDebugEvents());
     try {
-        localStorage.removeItem(debugLogStorageKey);
-        localStorage.removeItem(criticalDebugLogStorageKey);
-    } catch {
-        // Ignore storage failures.
-    }
-    try {
-        document?.documentElement?.removeAttribute?.(debugLogDomAttribute);
-    } catch {
-        // Ignore DOM exposure failures.
-    }
+        globalThis.localStorage?.removeItem(debugLogStorageKey);
+        globalThis.localStorage?.removeItem(criticalDebugLogStorageKey);
+    } catch { /* Storage may be disabled. */ }
 }

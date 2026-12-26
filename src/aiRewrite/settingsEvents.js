@@ -1,3 +1,5 @@
+import { getTavernHelperGlobalApi } from '../integrations/tavernHelper.js';
+import { normalizeAiApiPresetEntry, normalizeAiModelOptions } from '../settings/apiPreset.js';
 /**
  * Owns AI provider/settings and AI communication-monitor UI bindings.
  */
@@ -34,15 +36,6 @@ export function bindAiSettingsEvents() {
             settings.aiRewrite.activeApiPreset = '';
         }
         return settings.aiRewrite;
-    };
-    const getTavernHelperApi = () => {
-        const direct = globalThis?.TavernHelper;
-        if (direct) return direct;
-        try {
-            return globalThis?.parent?.TavernHelper || null;
-        } catch {
-            return null;
-        }
     };
     const isLocalHttpUrl = (value) => {
         try {
@@ -92,10 +85,6 @@ export function bindAiSettingsEvents() {
         }
         setAiApiCheckState('idle');
     };
-    const normalizeAiModelOptions = (options) => {
-        if (!Array.isArray(options)) return [];
-        return [...new Set(options.map((value) => String(value || '').trim()).filter(Boolean))];
-    };
     const syncAiModelControl = (aiSettings) => {
         const $select = $('#blai-ai-model');
         const $manual = $('#blai-ai-model-manual');
@@ -116,23 +105,11 @@ export function bindAiSettingsEvents() {
         $manual.prop('hidden', fetchedModels.length > 0 && isFetchedModel);
         if (!$manual.is(':focus')) $manual.val(selectedModel);
     };
-    const normalizeAiApiPresetSnapshot = (value = {}) => ({
-        baseUrl: String(value.baseUrl || '').trim(),
-        apiKey: String(value.apiKey || ''),
-        model: String(value.model || '').trim(),
-        excludedParameters: String(value.excludedParameters || ''),
-        additionalParameters: String(value.additionalParameters || ''),
-        streamingEnabled: value.streamingEnabled === true,
-        modelOptions: normalizeAiModelOptions(value.modelOptions),
-        ...normalizeAiSamplingSettings(value),
-        xmlScopeTag: normalizeOptionalXmlTagListInput(value.xmlScopeTag, defaultAiRewriteSettings.xmlScopeTag),
-    });
-    const getCurrentAiApiPresetSnapshot = (aiSettings = ensureAiRewriteSettings()) => normalizeAiApiPresetSnapshot(aiSettings);
     const isActiveAiApiPresetDirty = (aiSettings) => {
         const activeName = String(aiSettings.activeApiPreset || '');
         const activePreset = activeName ? aiSettings.apiPresets?.[activeName] : null;
         if (!activePreset) return false;
-        return JSON.stringify(normalizeAiApiPresetSnapshot(activePreset)) !== JSON.stringify(normalizeAiApiPresetSnapshot(aiSettings));
+        return JSON.stringify(normalizeAiApiPresetEntry(activePreset)) !== JSON.stringify(normalizeAiApiPresetEntry(aiSettings));
     };
     const syncAiApiPresetSelect = (aiSettings) => {
         const $select = $('#blai-ai-api-preset');
@@ -164,7 +141,7 @@ export function bindAiSettingsEvents() {
             if (Object.prototype.hasOwnProperty.call(aiSettings.apiPresets, name)
                 && !confirm(`API 预设“${name}”已存在，是否覆盖？`)) return false;
         }
-        aiSettings.apiPresets[name] = getCurrentAiApiPresetSnapshot(aiSettings);
+        aiSettings.apiPresets[name] = normalizeAiApiPresetEntry(aiSettings);
         aiSettings.activeApiPreset = name;
         saveSettingsDebounced();
         syncAiRewriteSettingsUI();
@@ -199,7 +176,7 @@ export function bindAiSettingsEvents() {
         const aiSettings = ensureAiRewriteSettings();
         const preset = aiSettings.apiPresets?.[name];
         if (!preset) return false;
-        Object.assign(aiSettings, normalizeAiApiPresetSnapshot(preset), { activeApiPreset: name });
+        Object.assign(aiSettings, normalizeAiApiPresetEntry(preset), { activeApiPreset: name });
         xmlScopeInputError = '';
         saveSettingsDebounced();
         syncAiRewriteSettingsUI();
@@ -218,7 +195,7 @@ export function bindAiSettingsEvents() {
             setAiApiCheckState('missing', '需要先填写 API 地址和 API Key。');
             return false;
         }
-        const tavernHelper = getTavernHelperApi();
+        const tavernHelper = getTavernHelperGlobalApi('getModelList');
         if (typeof tavernHelper?.getModelList !== 'function') {
             setAiApiCheckState('failed', 'TavernHelper.getModelList 不可用，请更新或启用酒馆助手。');
             return false;

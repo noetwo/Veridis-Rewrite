@@ -14,11 +14,18 @@ npm run test:ui
 
 ```sh
 RULE_ROUTER_SOURCE=/path/to/cultivation-rule-router/index.js \
-VERIDIS_SSE_SOURCE=/path/to/SillyTavern/public/scripts/sse-stream.js \
+VERIDIS_SSE_SOURCE=/path/to/Luker/public/scripts/lib/event-source-stream.js \
 npm run test:integration
 ```
 
-路由测试在 VM 中运行真实规则路由的生成回调；流式测试使用宿主 `EventSourceStream`，覆盖 UTF-8 分片、结束标记、普通 JSON 回退、错误与取消。源码 fixture 应固定版本，避免把第三方更新与本次改动混在一起。
+路由测试在 VM 中运行真实规则路由的生成回调。流式测试直接加载 Luker 的独立 `EventSourceStream` 模块，覆盖 UTF-8 分片、结束标记、普通 JSON 回退、错误与取消。只测流式时可在 PowerShell 中单独运行下面的命令。
+
+```powershell
+$env:VERIDIS_SSE_SOURCE = 'C:\path\to\Luker\public\scripts\lib\event-source-stream.js'
+node --test tests/streaming.mjs
+```
+
+3.0 的消息处理测试已纳入 `npm test`。可用 `node --test tests/rewrite-v3.mjs` 单独检查预览、AI 开关、提前或延迟回填、取消、续写、保护范围和请求重试。
 
 千千结 DOM/事件契约测试需要固定版本的 `inline-renderer.js`、`backend-client.js`，放在同一个目录中：
 

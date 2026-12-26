@@ -1,23 +1,13 @@
 import { getAppContext } from '../host/appContext.js';
-import { refreshMessageDisplay } from '../chat/display.js';
-import { queueIncrementalChatSave } from '../chat/persistence.js';
-import { clearMessageDisplayText, commitCurrentMessageText, getMessageDiffBranchKey, syncCurrentSwipeExtra } from '../chat/messageBranch.js';
+import { commitMessageStages, messageStagesEqual } from '../chat/commit.js';
 import { applyScopedCompiledReplacements } from '../rules/engine.js';
-import { refreshDiffViewer } from '../diff/state.js';
-import { maintainDiffRetention } from '../diff/retention.js';
-import { getMessageDiffMeta, writeMessageDiffAiStage, writeMessageDiffProgram } from '../diff/messageMeta.js';
-import { beginAtomicMessageDisplaySwap } from '../dom/message.js';
-import { markHostChatDirtyFromIndex } from '../integrations/tauriTavern.js';
-import { collectXmlCommentRanges } from './commentProtection.js';
+import { getMessageDiffMeta } from '../diff/messageMeta.js';
+import { analyzeAiScope, isEditableRange } from './scope.js';
 import { getOccurrenceProgramFallbackText, resolveRewriteTrackedRanges } from './matching.js';
 import { getTaskFreshnessIssue, resolveManualProgramTail } from './task.js';
 import { recordAiRewriteDebug } from './debug.js';
-import { generationLifecycle } from '../host/generationLifecycle.js';
 import { trimCopiedBoundaryDialogue } from './boundaryDialogue.js';
 import { trimAddedNarrationCopies } from './narrationCopies.js';
-
-// Owns Original-based AI/fallback composition, the final normal Program pass,
-// manual tail preservation, and the atomic message/Swipe + branch-provenance commit.
 
 function rangesOverlap(left, right) {
     return left.start < right.end && right.start < left.end;
@@ -40,76 +30,6 @@ function applyResolvedReplacements(text, replacements) {
         appliedRanges.push({ start: replacement.start, end: replacement.end });
     }
     return { text: output };
-}
-
-function messageStagesEqual(left, right) {
-    if (!left || !right) return left === right;
-    return left.originalMes === right.originalMes
-        && left.programMes === right.programMes
-        && left.aiMes === right.aiMes
-        && left.reverted === right.reverted;
-}
-
-function commitRewriteText(taskLike, prepared, mode) {
-    const { chat } = getAppContext();
-    const index = Number(taskLike?.index);
-    const msg = Array.isArray(chat) ? chat[index] : null;
-    if (!msg || msg !== taskLike?.messageRef || typeof msg.mes !== 'string') {
-        return { committed: false, reason: 'message-ref-changed' };
-    }
-
-    const currentText = String(prepared.currentText ?? '');
-    const originalText = String(prepared.originalText ?? '');
-    const programText = String(prepared.programText ?? '');
-    const finalText = String(prepared.finalText ?? '');
-    const aiText = mode === 'ai' ? String(prepared.aiText ?? '') : null;
-    const branchKey = String(taskLike.branchKey || getMessageDiffBranchKey(msg));
-    if (msg.mes !== currentText) return { committed: false, reason: 'message-text-changed' };
-    if (getMessageDiffBranchKey(msg) !== branchKey) return { committed: false, reason: 'message-branch-changed' };
-
-    const previous = getMessageDiffMeta(msg, branchKey);
-    if (!messageStagesEqual(previous, prepared.previousMeta || null)) {
-        return { committed: false, reason: 'message-stage-changed' };
-    }
-
-    const textChanged = finalText !== currentText;
-    const atomicSwap = textChanged ? beginAtomicMessageDisplaySwap(index) : null;
-    try {
-        const textCommit = commitCurrentMessageText(msg, finalText, branchKey);
-        if (!textCommit.ok) {
-            atomicSwap?.release();
-            return { committed: false, reason: textCommit.reason };
-        }
-        clearMessageDisplayText(msg);
-        syncCurrentSwipeExtra(msg);
-
-        const metadataChanged = mode === 'ai'
-            ? writeMessageDiffAiStage(msg, branchKey, originalText, aiText, programText)
-            : writeMessageDiffProgram(msg, branchKey, originalText, programText);
-        maintainDiffRetention();
-        refreshDiffViewer(index);
-
-        if (textChanged || metadataChanged) {
-            markHostChatDirtyFromIndex(index);
-            queueIncrementalChatSave();
-        }
-        if (textChanged) {
-            refreshMessageDisplay(index, { atomic: true, atomicSwap, emitRenderedEvent: 'auto' });
-        } else {
-            atomicSwap?.release();
-        }
-        recordAiRewriteDebug('atomic-commit', {
-            generationId: taskLike.generationId || '',
-            index,
-            beforeLength: currentText.length,
-            afterLength: finalText.length,
-            mode,
-        });
-        return { committed: true, reason: '' };
-    } catch (error) {
-        atomicSwap?.release();
-        throw error;
-    }
 }
 
 function applyRewritePlan(task, selectedReplacements, mode) {
@@ -152,18 +72,17 @@ function applyRewritePlan(task, selectedReplacements, mode) {
     const selectedItems = mode === 'ai'
         ? task.items.filter((item) => selectedReplacements.has(item.id))
         : task.items;
-    const resolved = resolveRewriteTrackedRanges(originalText, task.items, task.aiSettings);
+    const scope = analyzeAiScope(originalText, task.settings, task.aiSettings);
+    const resolved = resolveRewriteTrackedRanges(originalText, task.items, task.aiSettings, scope.segments);
     if (!resolved.valid) return { appliedCount: 0, reason: 'item-locate-failed' };
-    const protectedRanges = task.aiSettings?.protectXmlComments === true
-        ? collectXmlCommentRanges(originalText)
-        : [];
-    const overlapsComment = (range) => protectedRanges.some((comment) => rangesOverlap(comment, range));
+    const blocked = range => !isEditableRange(scope, range.start, range.end);
+    const byId = new Map(task.items.map(item => [item.id, item]));
     const protectedItemIds = new Set(mode === 'ai'
         ? resolved.ranges.filter((range) => range.rangeType === 'sentence'
-            && selectedReplacements.has(range.itemId) && overlapsComment(range)).map((range) => range.itemId)
+            && selectedReplacements.has(range.itemId) && blocked(range)).map((range) => range.itemId)
         : []);
     const replacements = resolved.ranges
-        .filter((range) => !overlapsComment(range) && (mode === 'ai'
+        .filter((range) => !blocked(range) && (mode === 'ai'
             ? (range.rangeType === 'sentence' && selectedReplacements.has(range.itemId) && !protectedItemIds.has(range.itemId))
                 || (range.rangeType === 'occurrence' && protectedItemIds.has(range.itemId))
             : range.rangeType === 'occurrence'))
@@ -173,7 +92,7 @@ function applyRewritePlan(task, selectedReplacements, mode) {
             rewritten: mode === 'ai' && range.rangeType === 'sentence'
                 ? String(selectedReplacements.get(range.itemId) ?? '')
                 : getOccurrenceProgramFallbackText(
-                    task.items.find((item) => item.id === range.itemId).matches[range.occurrenceIndex],
+                    byId.get(range.itemId).matches[range.occurrenceIndex],
                     originalText,
                 ),
             strategy: mode === 'ai' && range.rangeType === 'sentence' ? 'sentence' : 'raw-occurrence-fallback',
@@ -206,24 +125,22 @@ function applyRewritePlan(task, selectedReplacements, mode) {
     // External tail text belongs only to the live message, never to the stage chain.
     const finalText = (trimProgramEnd ? programText.trimEnd() : programText) + preservedTail;
     if (finalText === currentText && messageStagesEqual(previous, desiredStage)) {
-        if (task.automatic === true) generationLifecycle.clearStreamingProgram(task.generationId);
         recordAiRewriteDebug('apply-skip', { reason: 'no-text-change', generationId: task.generationId || '' }, 'warn');
         return { appliedCount: 0, rejectedCount: rejectedCopies.length + protectedItemIds.size, protectedCount: protectedItemIds.size, reason: 'no-text-change' };
     }
-    const commitResult = commitRewriteText(task, {
+    const commitResult = commitMessageStages(task, {
         currentText,
         originalText,
         aiText: mode === 'ai' ? composition.text : null,
         programText,
         finalText,
         previousMeta: previous,
-    }, mode);
+    }, { atomic: true, immediate: !task.automatic });
     if (!commitResult.committed) {
         recordAiRewriteDebug('apply-skip', { reason: commitResult.reason, generationId: task.generationId || '' }, 'warn');
         return { appliedCount: 0, reason: commitResult.reason };
     }
 
-    if (task.automatic === true) generationLifecycle.clearStreamingProgram(task.generationId);
 
     recordAiRewriteDebug('apply-success', {
         generationId: task.generationId || '',

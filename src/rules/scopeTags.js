@@ -34,7 +34,7 @@ export function findScopeTagEndIndex(text, bodyStart, scopeTag) {
     return -1;
 }
 
-export function collectScopeRanges(text, settings = {}) {
+export function collectScopeRanges(text, settings = {}, { includeOpen = false } = {}) {
     const scopeTags = getEnabledScopeTags(settings);
     const ranges = [];
     if (!text || scopeTags.length === 0) return ranges;
@@ -47,6 +47,10 @@ export function collectScopeRanges(text, settings = {}) {
         const bodyStart = index + scopeTag.startTag.length;
         const endIndex = findScopeTagEndIndex(text, bodyStart, scopeTag);
         if (endIndex < 0) {
+            if (includeOpen) {
+                ranges.push({ start: index, bodyStart, bodyEnd: text.length, end: text.length, startTag: scopeTag.startTag });
+                break;
+            }
             cursor = bodyStart;
             continue;
         }
@@ -60,4 +64,19 @@ export function collectScopeRanges(text, settings = {}) {
         cursor = endIndex + scopeTag.endTag.length;
     }
     return ranges;
+}
+
+// Selections, statistics and writes share one list of editable intervals.
+export function getEditableScopeRanges(text, settings = {}, ranges = collectScopeRanges(text, settings)) {
+    if (settings.scopeTagMode === 'cleanse-inside') {
+        return ranges.map(({ bodyStart, bodyEnd }) => ({ start: bodyStart, end: bodyEnd }));
+    }
+    const editable = [];
+    let cursor = 0;
+    for (const range of ranges) {
+        if (cursor < range.start) editable.push({ start: cursor, end: range.start });
+        cursor = range.end;
+    }
+    if (cursor < text.length) editable.push({ start: cursor, end: text.length });
+    return editable;
 }

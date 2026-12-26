@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { test, beforeEach, afterEach } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
 import { initAppContext } from '../src/host/appContext.js';
 import { buildAiRewriteGenerateRawConfig, requestAiRewrite } from '../src/aiRewrite/generation.js';
 import { buildAiRewriteProxyBody, requestAiRewriteViaProxy } from '../src/aiRewrite/isolatedRequest.js';
 import { snapshotAiRewriteTaskSettings } from '../src/aiRewrite/task.js';
 import { executeDeepCleanAiRequests } from '../src/deepClean/aiProcessing.js';
 
-// Use the host's actual parser, with its unrelated imports/smooth-output code excluded.
-const source = readFileSync(process.env.VERIDIS_SSE_SOURCE || new URL('../../luker-2452d56/public/scripts/sse-stream.js', import.meta.url), 'utf8');
-const EventSourceStream = new Function(source.slice(source.indexOf('class EventSourceStream'), source.indexOf('function getDelay')) + '; return EventSourceStream;')();
+// Import the standalone parser; sse-stream.js itself also depends on the browser UI.
+const parser = process.env.VERIDIS_SSE_SOURCE;
+if (!parser) throw new Error('Set VERIDIS_SSE_SOURCE to public/scripts/lib/event-source-stream.js');
+const { default: EventSourceStream } = await import(pathToFileURL(resolve(parser)));
 const settings = { enabled: true, streamingEnabled: true, baseUrl: 'https://fixture.invalid/v1', apiKey: 'fixture-secret', model: 'fixture-model' };
 const chunk = (content, extra = {}) => 'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content }, ...extra }] }) + '\n\n';
 const finish = chunk('', { finish_reason: 'stop' });

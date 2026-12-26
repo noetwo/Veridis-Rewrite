@@ -3,10 +3,11 @@ import { getAppContext } from '../host/appContext.js';
 import { getCurrentChatIdentity } from '../host/context.js';
 import { generationLifecycle } from '../host/generationLifecycle.js';
 import { getMessageDiffBranchKey } from '../chat/messageBranch.js';
-import { isMessageDiffReverted } from '../diff/messageMeta.js';
+import { getMessageDiffMeta, isMessageDiffReverted } from '../diff/messageMeta.js';
 import { isAssistantMessage } from '../diff/tracking.js';
-import { compileProcessors } from '../rules/engine.js';
-import { getZhVariantCompatOptions, isZhDictionaryReady } from '../zh/dictionary.js';
+import { getCompiledRules } from '../rules/engine.js';
+import { analyzeAiScope, getAiXmlScopeTags } from './scope.js';
+import { collectAiMatches, buildRewriteItems, countMatchedAiRules } from './matching.js';
 import { recordAiRewriteDebug } from './debug.js';
 import { getAiRewriteTransport, getTavernHelperGenerationApi } from './generation.js';
 import { parseAiRequestOptions } from './requestOptions.js';
@@ -46,10 +47,7 @@ export function snapshotAiRewriteTaskSettings(settings, aiSettings) {
             ? [...settings.scopeTagBuiltinDismissed]
             : [],
     };
-    const programProcessors = compileProcessors(settings?.rules || [], {
-        useZhVariantCompat: settings?.zhVariantCompatEnabled === true && isZhDictionaryReady(settings),
-        zhVariantOptions: getZhVariantCompatOptions(settings),
-    }).dataProcessors;
+    const programProcessors = getCompiledRules(settings || {}).dataProcessors;
     return {
         settings: frozenSettings,
         programProcessors,
@@ -79,62 +77,29 @@ export function snapshotAiRewriteTaskSettings(settings, aiSettings) {
     };
 }
 
-export function validateAutomaticAiRewriteContent(taskLike, options = {}) {
-    const generationId = String(taskLike?.generationId || '');
-    const { chat } = getAppContext();
-    const lifecycleValidation = generationLifecycle.validate(generationId, {
-        chatId: getCurrentChatIdentity(),
-        chat,
-    });
-    if (!lifecycleValidation.ok) return lifecycleValidation;
-
-    const identity = lifecycleValidation.session.contentIdentity;
-    if (!identity) return { ok: false, reason: 'content-identity-missing' };
-    if (taskLike?.index !== undefined && Number(taskLike.index) !== lifecycleValidation.session.messageId) {
-        return { ok: false, reason: 'generation-message-mismatch' };
-    }
-    if (String(taskLike?.chatId || lifecycleValidation.session.chatId) !== lifecycleValidation.session.chatId) {
-        return { ok: false, reason: 'chat-changed' };
-    }
-    if (getMessageDiffBranchKey(lifecycleValidation.message) !== identity.branchKey) {
-        return { ok: false, reason: 'branch-changed' };
-    }
-    recordAiRewriteDebug('pre-run-validation', {
-        generationId,
-        chatId: lifecycleValidation.session.chatId,
-        messageId: lifecycleValidation.session.messageId,
-        requestState: lifecycleValidation.session.requestState,
-        validationMode: 'target-identity',
-        validationReason: '',
-        source: String(options.source || taskLike?.scheduleSource || ''),
-    });
-    return {
-        ok: true,
-        reason: '',
-        session: lifecycleValidation.session,
-        message: lifecycleValidation.message,
-        contentIdentity: identity,
-    };
-}
-
 export function getTaskFreshnessIssue(task) {
     const { chat } = getAppContext();
-    const msg = Array.isArray(chat) ? chat[task.index] : null;
-    if (task.automatic === true) {
-        const validation = validateAutomaticAiRewriteContent(task, { source: 'task-freshness' });
-        if (!validation.ok) return `generation-${validation.reason}`;
-        if (validation.session.messageId !== task.index) return 'generation-message-changed';
+    const msg = chat?.[task.index];
+    if (task.chatId && task.chatId !== getCurrentChatIdentity()) return 'chat-changed';
+    if (task.automatic) {
+        const check = generationLifecycle.validate(task.generationId, { chatId: task.chatId, chat });
+        if (!check.ok) return 'generation-' + check.reason;
+        if (check.messageIndex !== task.index) return 'generation-message-changed';
     }
     if (msg !== task.messageRef) return 'message-ref-changed';
     if (!isAssistantMessage(msg)) return 'not-assistant-message';
     if (isMessageDiffReverted(msg)) return 'message-reverted';
-    if (getMessageDiffBranchKey(msg) !== task.branchKey) return 'branch-changed';
-    if (typeof msg.mes !== 'string') return 'message-text-missing';
-    if (task.automatic !== true
-        && typeof task.claimedMessageText === 'string'
-        && msg.mes !== task.claimedMessageText) {
-        return 'message-text-changed';
+    const branch = getMessageDiffBranchKey(msg);
+    if (branch !== task.branchKey) {
+        // Some hosts assign the first swipe only while dispatching MESSAGE_RECEIVED.
+        const session = task.automatic && generationLifecycle.getSession(task.generationId);
+        if (session?.finalSource !== 'message-received' || task.branchKey !== 'main'
+            || branch !== 'swipe:0' || (msg.swipes && msg.swipes.length !== 1)) return 'branch-changed';
+        task.branchKey = branch;
+        session.contentIdentity = { branchKey: branch };
     }
+    if (typeof msg.mes !== 'string') return 'message-text-missing';
+    if (!task.automatic && msg.mes !== task.claimedMessageText) return 'message-text-changed';
     return '';
 }
 
@@ -194,19 +159,65 @@ export function isSameAiRewriteTask(left, right) {
         && String(left.branchKey || '') === String(right.branchKey || '');
 }
 
-export function validateAiRewriteFinalization(payload) {
-    const generationId = String(payload?.generationId || '');
-    const session = generationLifecycle.getSession(generationId);
-    if (!session?.contentIdentity) {
-        return generationLifecycle.validate(generationId, {
-            chatId: getCurrentChatIdentity(),
-            chat: getAppContext().chat,
-        });
+export function buildAiRewriteTaskCheck(payload, options = {}) {
+    const settings = getSettings();
+    const ai = getAiSettings();
+    const { chat } = getAppContext();
+    const index = getAiRewriteMessageId(payload);
+    const msg = chat?.[index];
+    const automatic = payload?.automatic === true;
+    const skip = reason => ({ task: null, reason });
+    if (!isAssistantMessage(msg)) return skip('目标消息不是助手消息');
+    if (isMessageDiffReverted(msg)) return skip('目标消息已撤回净化');
+    if (ai.enabled !== true) return skip('AI改写未启用');
+    const branchKey = getMessageDiffBranchKey(msg);
+    const chatId = getCurrentChatIdentity();
+    if (!branchKey || typeof msg.mes !== 'string') return skip('消息分支尚未就绪');
+
+    let session;
+    if (automatic) {
+        if (!ai.autoTriggerEnabled) return skip('自动 AI 改写未启用');
+        const bound = generationLifecycle.validate(payload.generationId, { chatId, chat });
+        if (!bound.ok || bound.message !== msg || chatId !== payload.chatId) return skip('生成事务已失效');
+        session = bound.session;
+    } else if (!options.manual) return skip('缺少生成事务身份');
+
+    const previous = getMessageDiffMeta(msg, branchKey);
+    const currentText = msg.mes;
+    const rebaseFromCurrentText = !automatic && previous !== null && resolveManualProgramTail(currentText, previous) === null;
+    const source = automatic || rebaseFromCurrentText ? currentText : previous?.originalMes ?? currentText;
+    if (!source.trim()) {
+        recordAiRewriteDebug('task-source-empty', {
+            index, branchKey, manual: !automatic, messageTextType: typeof msg.mes,
+            currentTextLength: currentText.length, currentHasText: !!currentText.trim(),
+            retainedOriginalLength: previous?.originalMes.length ?? null, rebaseFromCurrentText,
+        }, 'warn');
+        return skip('目标消息为空');
     }
-    return validateAutomaticAiRewriteContent({
-        generationId,
-        chatId: String(payload?.chatId || ''),
-        index: getAiRewriteMessageId(payload),
-        scheduleSource: String(payload?.source || 'finalization'),
-    }, { source: 'finalization' });
+
+    const { wholeMessage, tagNames } = getAiXmlScopeTags(ai);
+    const scope = options.scope ?? analyzeAiScope(source, settings, ai);
+    if (!scope.segments.length) return skip('未找到完整 ' + tagNames.map(t => '<'+t+'>...</'+t+'>').join(' 或 '));
+    const compiledMatchers = getCompiledRules(settings).aiMatchers;
+    const matches = collectAiMatches(source, settings, ai, { scope, compiledMatchers });
+    if (!matches.length) return skip(wholeMessage ? '整条消息内未命中 AI 改写规则'
+        : tagNames.map(t => '<'+t+'>').join('、') + ' 内未命中 AI 改写规则');
+    const items = buildRewriteItems(source, matches, settings, ai, { scope, includeProgramFallback: !automatic });
+    if (!items.length) return skip('命中内容没有可改写句子');
+    const task = {
+        ...snapshotAiRewriteTaskSettings(settings, ai),
+        index, messageRef: msg, branchKey, chatId, automatic,
+        originalText: source, snapshotText: source, scope, items, rawAiMatchCount: matches.length,
+        matchedAiRuleCount: countMatchedAiRules(matches), claimedMessageText: currentText,
+        claimedMeta: previous, rebaseFromCurrentText, generationId: session?.generationId || '',
+        scheduleSource: automatic ? payload.source : 'manual',
+    };
+    if (session) session.contentIdentity = { branchKey };
+    recordAiRewriteDebug('task-ready', {
+        index, branchKey, generationId: task.generationId, segmentCount: scope.segments.length,
+        rawAiMatchCount: matches.length, sentenceTargetCount: items.length, sourceLength: source.length,
+        source: rebaseFromCurrentText ? 'edited-current' : (!automatic && previous ? 'retained-original' : 'host-original'),
+    });
+    const issue = getAiConfigIssue(task.aiSettings);
+    return issue ? { task: null, reason: issue.reason, fallbackTask: task, fallbackCode: issue.code } : { task, reason: '' };
 }
