@@ -6,6 +6,7 @@ import { collectVariableUpdateRanges } from '../text/variableUpdates.js';
 
 export { collectScopeRanges };
 
+const retiredCandidatesPlaceholder = '{{localFallbackCandidatesJson}}';
 const responseGuard = `输出必须是一个 JSON 对象，键必须恰好为本次全部 rewrite_target 的 id。每个值必须是直接替换对应完整目标文本的完整结果字符串；空字符串表示删除整个目标文本。不得输出解释、代码块或标签外包装。`;
 
 export function normalizeLimit(value, fallback, min, max) {
@@ -144,6 +145,10 @@ function finishPromptRender(items, annotatedSource, promptTemplate, payload) {
     const hasRulesPlaceholder = template.includes('{{rewriteRulesJson}}');
     const hasSourcePlaceholder = template.includes('{{annotatedSource}}');
     let rendered = template
+        // Retired placeholder from the 通用1.3 prompt; custom prompts derived from it are not auto-migrated.
+        // No candidate groups are sent, so fill it with an empty list instead of leaking the raw token.
+        // Replace it before inserting message text so a literal token in the source stays untouched.
+        .replaceAll(retiredCandidatesPlaceholder, '[]')
         .replaceAll('{{rewriteRulesJson}}', () => payload.rewriteRulesJson)
         .replaceAll('{{annotatedSource}}', () => annotatedSource);
     if (!hasRulesPlaceholder) rendered += `\n\n<rewrite_rules>${payload.rewriteRulesJson}</rewrite_rules>`;

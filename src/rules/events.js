@@ -282,9 +282,9 @@ function applySubruleModeUI(rawMode) {
 function applySubruleRewriteModeUI() {
     const rewriteMode = $('#blai-modal-sub-rewrite-mode').val() === 'ai' ? 'ai' : 'program';
     const isAiMode = rewriteMode === 'ai';
-    $('#blai-modal-sub-rep-label').text(isAiMode ? '流式临时替换 / API 参考候选' : '替换为');
+    $('#blai-modal-sub-rep-label').text(isAiMode ? '预览 / 失败回退替换' : '替换为');
     $('#blai-modal-sub-rewrite-hint').text(isAiMode
-        ? '生成中只做视觉预览，生成结束后把命中片段发给配置的 AI 接口局部改写。'
+        ? '生成中只做视觉预览，生成结束后把命中片段发给配置的 AI 接口局部改写。下方替换内容只用于预览和 AI 失败后的程序回退，不会发给 AI；想在回退时保留原文请填 $&。'
         : '沿用当前本地替换逻辑，生成结束后直接写入消息数据。');
     $('#blai-modal-sub-ai-prompt-field').prop('hidden', !isAiMode);
     $('#blai-modal-sub-ai-prompt').prop('disabled', !isAiMode);

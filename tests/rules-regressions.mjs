@@ -232,6 +232,33 @@ for (const token of ['$&', '$$', "$'", '$`']) {
     });
 }
 
+const retiredCandidatesToken = '{{localFallbackCandidatesJson}}';
+const retiredCandidatesPromptTemplate = '<rewrite_rules>{{rewriteRulesJson}}</rewrite_rules>\n'
+    + `<rewrite_reference>${retiredCandidatesToken}</rewrite_reference>\n`
+    + '<original_text>{{annotatedSource}}</original_text>';
+
+test('single-source prompt fills the retired candidates placeholder without touching a literal token in the source', () => {
+    const settings = hostSettings();
+    const source = `head ${retiredCandidatesToken} abc tail`;
+    const items = [promptItem(source, 'hit-1', 'Rewrite this target.')];
+    const prompt = renderPromptPure(source, items, settings, settings.aiRewrite, retiredCandidatesPromptTemplate);
+    assert.ok(prompt.includes('<rewrite_reference>[]</rewrite_reference>'));
+    assert.ok(prompt.includes(`<original_text>${expectedAnnotatedSource(source, 'hit-1')}</original_text>`));
+    assert.equal(prompt.split(retiredCandidatesToken).length - 1, 1, 'Only the literal token copied from the source may remain');
+});
+
+test('multi-item prompt fills the retired candidates placeholder', () => {
+    const settings = hostSettings();
+    const requestItems = [{
+        itemIndex: 3,
+        requestSource: 'first abc tail',
+        rewriteItems: [promptItem('first abc tail', 'hit-1', 'Rewrite this target.')],
+    }];
+    const prompt = renderMultiItemPromptPure(requestItems, settings, settings.aiRewrite, retiredCandidatesPromptTemplate);
+    assert.ok(prompt.includes('<rewrite_reference>[]</rewrite_reference>'));
+    assert.ok(!prompt.includes(retiredCandidatesToken));
+});
+
 // Only the editor's DOM/jQuery surface is modeled. In particular, data reads
 // cache parsed attributes, while attr writes deliberately leave that cache stale.
 function createRuleUiHarness() {
