@@ -4,13 +4,8 @@ import { logger } from '../log.js';
 import { getSillyTavernContextSnapshot } from '../host/context.js';
 import { isTauriTavernHost } from '../integrations/tauriTavern.js';
 
-/**
- * 排队执行增量聊天保存。
- * @returns {void}
- */
 let chatSaveTimer = null;
-let chatSaveInFlight = false;
-let pendingChatSave = false;
+let activeSaves = 0;
 let chatSaveFailureNotified = false;
 
 function getPreferredSaveChatFunction() {
@@ -20,15 +15,6 @@ function getPreferredSaveChatFunction() {
     const { saveChat } = getAppContext();
     if (typeof saveChat === 'function' && !isTauriTavernHost()) return saveChat;
     return null;
-}
-
-async function runPreferredSaveChat() {
-    const saveChat = getPreferredSaveChatFunction();
-    if (typeof saveChat !== 'function') return false;
-
-    const result = saveChat();
-    if (result && typeof result.then === 'function') await result;
-    return true;
 }
 
 function notifyChatSaveFailure(error) {
@@ -44,34 +30,28 @@ function notifyChatSaveFailure(error) {
     }
 }
 
-function scheduleQueuedChatSave(delay = 600) {
-    chatSaveTimer = setTimeout(runQueuedChatSave, Math.max(0, Number(delay) || 0));
-}
-
-async function runQueuedChatSave() {
+// The host captures the active chat when saveChat is called. Explicit edits must reach it before a switch.
+export async function saveCurrentChatNow() {
+    clearTimeout(chatSaveTimer);
     chatSaveTimer = null;
-    if (!pendingChatSave) return;
-
-    if (chatSaveInFlight) {
-        scheduleQueuedChatSave();
-        return;
-    }
-
-    pendingChatSave = false;
-    chatSaveInFlight = true;
+    activeSaves++;
     try {
-        await runPreferredSaveChat();
+        const saveChat = getPreferredSaveChatFunction();
+        if (!saveChat) return;
+        await saveChat();
         chatSaveFailureNotified = false;
     } catch (e) {
         notifyChatSaveFailure(e);
     } finally {
-        chatSaveInFlight = false;
-        if (pendingChatSave) scheduleQueuedChatSave();
+        activeSaves--;
     }
 }
 
 export function queueIncrementalChatSave() {
-    pendingChatSave = true;
-    if (chatSaveTimer) return;
-    scheduleQueuedChatSave();
+    if (chatSaveTimer !== null) return;
+    chatSaveTimer = setTimeout(() => {
+        chatSaveTimer = null;
+        if (activeSaves) queueIncrementalChatSave();
+        else saveCurrentChatNow();
+    }, 600);
 }

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { getAppContext, initAppContext } from '../src/host/appContext.js';
 import { defaultSettings, extensionName } from '../src/settings/defaults.js';
 import { cleanseMessageDataAtIndex, performIncrementalCleanse } from '../src/chat/cleanse.js';
+import { queueIncrementalChatSave, saveCurrentChatNow } from '../src/chat/persistence.js';
 import { markRegexDirty } from '../src/rules/state.js';
 import { beginAtomicMessageDisplaySwap, getMessageDomNode, resolveMessageIndexFromDomNode } from '../src/dom/message.js';
 import { bindHostLifecycleEvents, initRealtimeInterceptor } from '../src/host/lifecycleEvents.js';
@@ -77,6 +78,35 @@ function setChat(chat) {
     host.chat = chat;
     initAppContext({ chat });
 }
+
+test('explicit saves capture the active chat immediately and consume the pending timer', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const saved = [];
+    host.saveChat = () => saved.push([host.chatId, host.chat[0].mes]);
+    setChat([{ mes: '原文' }]);
+    queueIncrementalChatSave();
+    const save = saveCurrentChatNow();
+    host.chatId = 'other-chat';
+    host.chat.splice(0, 1, { mes: '另一段聊天' });
+    await save;
+    t.mock.timers.tick(1200);
+    assert.deepEqual(saved, [['display-host-fixture', '原文']]);
+});
+
+test('background saves still coalesce until a pending host write finishes', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let release, count = 0;
+    host.saveChat = () => ++count === 1 ? new Promise(resolve => { release = resolve; }) : undefined;
+    const pending = saveCurrentChatNow();
+    queueIncrementalChatSave();
+    queueIncrementalChatSave();
+    t.mock.timers.tick(600);
+    assert.equal(count, 1);
+    release();
+    await pending;
+    t.mock.timers.tick(600);
+    assert.equal(count, 2);
+});
 
 function messageNode(attributes = {}) {
     const attrs = new Map(Object.entries(attributes).filter(([, value]) => value !== null));

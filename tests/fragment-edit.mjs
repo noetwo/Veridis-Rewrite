@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { renderDiffDocument } from '../src/diff/compare.js';
 import { captureFragmentEdit, applyFragmentEdit } from '../src/diff/fragmentEdit.js';
-import { getMessageDiffMeta, isMessageDiffReverted, restoreMessageDiffResult, revertMessageDiffResult, setMessageDiffReverted, writeMessageDiffAiStage, writeMessageDiffProgram } from '../src/diff/messageMeta.js';
+import { getMessageDiffMeta, isMessageDiffReverted, pruneChatDiffMetadata, restoreMessageDiffResult, revertMessageDiffResult, setMessageDiffReverted, writeMessageDiffAiStage, writeMessageDiffProgram } from '../src/diff/messageMeta.js';
 import { getMessageDiffBranchKey } from '../src/chat/messageBranch.js';
 import { initAppContext } from '../src/host/appContext.js';
 import { extensionName } from '../src/settings/defaults.js';
 import { bindDiffEvents } from '../src/diff/events.js';
-import { diffRuntimeState } from '../src/diff/state.js';
+import { diffRuntimeState, getDiffComparisonForMessage } from '../src/diff/state.js';
 
 const decode = value => value.replace(/&(amp|lt|gt|quot|#39);/g, (_match, key) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[key]);
 
@@ -218,27 +218,94 @@ test('related-rule ranking advances Unicode zero-width matches outside the selec
 
 const variableTail = '\n\n<UpdateVariable>\n_.set(\'时间\', \'10:55\');\n</UpdateVariable>\n\n<StatusPlaceHolderImpl/>';
 
-for (const kind of ['main', 'string', 'object']) test(`${kind}: revert and restore keep variable updates appended after the result`, () => {
-    const h = fixture('AoldB', 'AnewB', { kind });
-    h.msg.mes = h.program + variableTail;
+for (const kind of ['main', 'string', 'object']) test(`${kind}: full revert and restore include manual edits and appended data`, () => {
+    const h = fixture('他极其认真。天色暗了。', '他认真。天黑了。', { kind, ai: '他极其认真。天黑了。' });
+    const edited = '🙂手动重写正文。\n补写一句。' + variableTail;
+    h.msg.mes = edited;
     if (kind !== 'main') h.msg.swipes[0] = kind === 'object' ? { mes: h.msg.mes, custom: 'preserved' } : h.msg.mes;
     const swipeText = () => (kind === 'main' ? h.msg.mes : (kind === 'object' ? h.msg.swipes[0].mes : h.msg.swipes[0]));
+    const before = getMessageDiffMeta(h.msg);
+    const other = structuredClone(h.msg.__blai_diff_branch_meta['swipe:1']);
     assert.equal(revertMessageDiffResult(h.msg), true);
-    assert.equal(h.msg.mes, h.original + variableTail);
+    assert.equal(h.msg.mes, h.original);
     assert.equal(swipeText(), h.msg.mes);
     assert.equal(isMessageDiffReverted(h.msg), true);
+    assert.equal(h.msg.extra.display_text, undefined);
+    assert.equal(revertMessageDiffResult(h.msg), false);
+    h.msg = JSON.parse(JSON.stringify(h.msg));
     assert.equal(restoreMessageDiffResult(h.msg), true);
-    assert.equal(h.msg.mes, h.program + variableTail);
+    assert.equal(h.msg.mes, edited);
     assert.equal(swipeText(), h.msg.mes);
-    assert.equal(isMessageDiffReverted(h.msg), false);
+    assert.deepEqual(getMessageDiffMeta(h.msg), before);
+    assert.deepEqual(h.msg.__blai_diff_branch_meta[h.branch], before);
+    if (kind !== 'main') {
+        assert.equal(h.msg.swipes[1], h.program);
+        assert.deepEqual(h.msg.__blai_diff_branch_meta['swipe:1'], other);
+        assert.deepEqual(h.msg.swipe_info[0].extra, h.msg.extra);
+        if (kind === 'object') assert.equal(h.msg.swipes[0].custom, 'preserved');
+    }
 });
 
-test('revert still refuses prose added after the result', () => {
+test('each full undo takes the latest live text, including an empty edit', () => {
     const h = fixture('AoldB', 'AnewB');
-    h.msg.mes = h.program + '\n用户补写的一句。' + variableTail;
-    const before = structuredClone(h.msg);
+    for (const text of [h.program + '\n用户补写的一句。', '', h.program, '全新正文']) {
+        h.msg.mes = text;
+        assert.equal(revertMessageDiffResult(h.msg), true);
+        assert.equal(h.msg.mes, h.original);
+        assert.equal(restoreMessageDiffResult(h.msg), true);
+        assert.equal(h.msg.mes, text);
+    }
+});
+
+test('a missing branch or expired history must not overwrite the current text', () => {
+    const h = fixture('原文', '净化', { kind: 'string' });
+    h.msg.mes = '手改';
+    h.msg.swipe_id = 2;
     assert.equal(revertMessageDiffResult(h.msg), false);
-    assert.deepEqual(h.msg, before);
+    assert.equal(h.msg.mes, '手改');
+    h.msg.swipe_id = 0;
+    assert.equal(revertMessageDiffResult(h.msg), true);
+    assert.equal(pruneChatDiffMetadata(h.chat, []), 0);
+    assert.deepEqual(h.msg.__blai_diff_branch_meta, { 'swipe:0': { reverted: true } });
+    assert.equal(restoreMessageDiffResult(h.msg), false);
+    assert.equal(h.msg.mes, '原文');
+});
+
+test('ordinary and legacy reverts do not need a second copy of the program text', () => {
+    const h = fixture('原文', '净化');
+    assert.equal(revertMessageDiffResult(h.msg), true);
+    assert.equal(Object.hasOwn(h.msg.__blai_diff_branch_meta.main, 'restoreMes'), false);
+    assert.equal(restoreMessageDiffResult(h.msg), true);
+    assert.equal(h.msg.mes, '净化');
+});
+
+test('manual differences use the existing blue stage and stay out of rule selection', () => {
+    const h = fixture('旧。甲。', '新。甲。');
+    assert.equal(getDiffComparisonForMessage(0, 'manual'), null);
+    h.msg.mes += variableTail;
+    assert.equal(getDiffComparisonForMessage(0, 'manual'), null);
+    h.msg.mes = '新。乙。' + variableTail;
+    const pair = getDiffComparisonForMessage(0, 'manual');
+    assert.deepEqual(pair, { oldText: h.program, newText: '新。乙。' });
+    for (const mode of ['full', 'snippet']) {
+        const html = renderDiffDocument([{ ...pair, section: 'manual' }], mode).join('');
+        assert.match(html, /data-blai-diff-section="manual"/);
+        assert.match(html, /乙/);
+        assert.doesNotMatch(html, /blai-diff-change/);
+    }
+    revertMessageDiffResult(h.msg);
+    assert.equal(getDiffComparisonForMessage(0, 'manual'), null);
+});
+
+test('manual snippets show body and appended edits without a blank card for the newline', () => {
+    const blocks = renderDiffDocument([{
+        section: 'manual', oldText: '<I>甲。</I>', newText: '<I>乙。</I>\n补写。',
+        oldRanges: [{ start: 3, end: 5 }], newRanges: [{ start: 3, end: 5 }],
+    }], 'snippet');
+    assert.equal(blocks.length, 2);
+    assert.match(blocks[0], /乙/);
+    assert.match(blocks[1], /补写/);
+    assert.doesNotMatch(blocks.join(''), /&lt;I&gt;/);
 });
 
 test('single-fragment restore keeps variable updates appended after the result', () => {
@@ -260,31 +327,34 @@ function scopedFixture(scopeTagMode, original, program, current) {
     return { msg, chat };
 }
 
-test('cleanse-inside revert ignores later edits outside the tag and keeps them', () => {
+test('full revert and restore include later edits outside the tag', () => {
     const { msg } = scopedFixture('cleanse-inside', '状态一\n<I>他极其认真。</I>\n尾注', '状态一\n<I>他认真。</I>\n尾注',
         '状态二（其他插件改过）\n<I>他认真。</I>\n尾注已更新');
     assert.equal(revertMessageDiffResult(msg), true);
-    assert.equal(msg.mes, '状态二（其他插件改过）\n<I>他极其认真。</I>\n尾注已更新');
+    assert.equal(msg.mes, '状态一\n<I>他极其认真。</I>\n尾注');
     assert.equal(msg.swipes[0], msg.mes);
     assert.equal(restoreMessageDiffResult(msg), true);
     assert.equal(msg.mes, '状态二（其他插件改过）\n<I>他认真。</I>\n尾注已更新');
 });
 
-test('protect-mode revert ignores later edits inside the protected tag and keeps them', () => {
+test('full revert includes edits inside a protected tag', () => {
     const { msg } = scopedFixture('protect', '他极其认真。<I>状态一</I>', '他认真。<I>状态一</I>', '他认真。<I>状态二</I>');
     assert.equal(revertMessageDiffResult(msg), true);
-    assert.equal(msg.mes, '他极其认真。<I>状态二</I>');
+    assert.equal(msg.mes, '他极其认真。<I>状态一</I>');
+    assert.equal(restoreMessageDiffResult(msg), true);
+    assert.equal(msg.mes, '他认真。<I>状态二</I>');
 });
 
 for (const [name, original, program, current] of [
     ['an edit inside the cleansed tag', '<I>他极其认真。</I>外', '<I>他认真。</I>外', '<I>他认真，手动补写。</I>外'],
     ['a removed tag', '<I>他极其认真。</I>外', '<I>他认真。</I>外', '他认真。外'],
     ['a record that also changed text outside the tag', '外极其<I>他极其认真。</I>', '外<I>他认真。</I>', '外改过<I>他认真。</I>'],
-]) test(`cleanse-inside revert still refuses ${name}`, () => {
+]) test(`full revert after ${name}`, () => {
     const { msg } = scopedFixture('cleanse-inside', original, program, current);
-    const before = structuredClone(msg);
-    assert.equal(revertMessageDiffResult(msg), false);
-    assert.deepEqual(msg, before);
+    assert.equal(revertMessageDiffResult(msg), true);
+    assert.equal(msg.mes, original);
+    assert.equal(restoreMessageDiffResult(msg), true);
+    assert.equal(msg.mes, current);
 });
 
 test('single-fragment restore keeps later edits outside the cleansed tag', () => {
@@ -298,13 +368,14 @@ test('single-fragment restore keeps later edits outside the cleansed tag', () =>
     assert.equal(getMessageDiffMeta(msg).programMes, original);
 });
 
-test('cleanse-inside revert refuses when tagged sections were reordered', () => {
+test('full revert replaces the entire snapshot even when tagged sections were reordered', () => {
     const msg = { is_user: false, mes: '<J>x</J><I>x</I>', swipe_id: 0, swipes: ['<J>x</J><I>x</I>'] };
     writeMessageDiffAiStage(msg, getMessageDiffBranchKey(msg), '<I>one</I><J>two</J>', null, '<I>x</I><J>x</J>');
     initAppContext({ chat: [msg], extension_settings: { [extensionName]: { diffTrackedMessageLimit: 20, scopeTagMode: 'cleanse-inside',
         scopeTags: [{ startTag: '<I>', endTag: '</I>', enabled: true }, { startTag: '<J>', endTag: '</J>', enabled: true }],
         scopeTagBuiltinDismissed: [] } }, saveSettingsDebounced() {} });
-    const before = structuredClone(msg);
-    assert.equal(revertMessageDiffResult(msg), false);
-    assert.deepEqual(msg, before);
+    assert.equal(revertMessageDiffResult(msg), true);
+    assert.equal(msg.mes, '<I>one</I><J>two</J>');
+    assert.equal(restoreMessageDiffResult(msg), true);
+    assert.equal(msg.mes, '<J>x</J><I>x</I>');
 });

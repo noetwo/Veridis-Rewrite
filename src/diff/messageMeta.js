@@ -33,6 +33,7 @@ export function getMessageDiffMeta(msg, branchKey = getMessageDiffBranchKey(msg)
         aiMes: entry.aiMes,
         programMes: entry.programMes,
         reverted: entry.reverted,
+        ...(entry.reverted && typeof entry.restoreMes === 'string' ? { restoreMes: entry.restoreMes } : {}),
     } : null;
 }
 
@@ -57,9 +58,13 @@ export function writeMessageDiffAiStage(msg, branchKey, originalMes, aiMes, prog
     return writeBranchMeta(msg, branchKey, { originalMes, aiMes, programMes, reverted: false });
 }
 
-export function setMessageDiffReverted(msg, reverted, branchKey = getMessageDiffBranchKey(msg)) {
+export function setMessageDiffReverted(msg, reverted, branchKey = getMessageDiffBranchKey(msg), previousText) {
     const entry = getMessageDiffMeta(msg, branchKey);
-    return entry ? writeBranchMeta(msg, branchKey, { ...entry, reverted }) : false;
+    if (!entry) return false;
+    // Only edited messages need an extra snapshot, and only until restore or eviction.
+    if (reverted && typeof previousText === 'string' && previousText !== entry.programMes) entry.restoreMes = previousText;
+    if (!reverted) delete entry.restoreMes;
+    return writeBranchMeta(msg, branchKey, { ...entry, reverted });
 }
 
 export function isMessageDiffReverted(msg) {
@@ -210,27 +215,19 @@ function switchMessageDiffStage(msg, reverted) {
     const branchKey = getMessageDiffBranchKey(msg);
     const meta = getMessageDiffMeta(msg, branchKey);
     if (!meta || isMessageDiffReverted(msg) !== !reverted) return false;
-    const [from, to] = reverted ? [meta.programMes, meta.originalMes] : [meta.originalMes, meta.programMes];
-    const next = rebuildFromRecordedStage(msg.mes, from, to);
-    if (next === null || !commitCurrentMessageText(msg, next, branchKey).ok) return false;
+    const previousText = msg.mes;
+    const next = reverted ? meta.originalMes : meta.restoreMes ?? meta.programMes;
+    if (!commitCurrentMessageText(msg, next, branchKey).ok) return false;
     clearMessageDisplayText(msg);
     syncCurrentSwipeExtra(msg);
-    setMessageDiffReverted(msg, reverted, branchKey);
+    setMessageDiffReverted(msg, reverted, branchKey, previousText);
     return true;
 }
 
-/** Revert to Original only while the current branch still shows its recorded result inside the edited scope. */
 export function revertMessageDiffResult(msg) {
     return switchMessageDiffStage(msg, true);
 }
 
-/** Restore the retained result only while the current branch still shows its original inside the edited scope. */
 export function restoreMessageDiffResult(msg) {
     return switchMessageDiffStage(msg, false);
-}
-
-/** Whether the current text still shows the recorded stage inside the scope Veridis edits. */
-export function isMessageShowingDiffStage(msg, stageText) {
-    return typeof msg?.mes === 'string' && typeof stageText === 'string'
-        && rebuildFromRecordedStage(msg.mes, stageText, stageText) !== null;
 }

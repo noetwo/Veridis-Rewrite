@@ -10,7 +10,7 @@ import {
 } from '../chat/cleanse.js';
 import { refreshMessageDisplay } from '../chat/display.js';
 import { markHostChatDirtyFromIndex } from '../integrations/tauriTavern.js';
-import { queueIncrementalChatSave } from '../chat/persistence.js';
+import { saveCurrentChatNow } from '../chat/persistence.js';
 import { diffRuntimeState, getCurrentDiffIndex, getDiffComparisonForMessage, refreshDiffViewer } from './state.js';
 import { injectDiffButtons } from './view.js';
 import { maintainDiffRetention } from './retention.js';
@@ -18,7 +18,7 @@ import { escapeHtml } from './compare.js';
 import { renderDiffDocumentInBackground } from './background.js';
 import { collectAiXmlScopeSegments } from '../aiRewrite/matching.js';
 import { getMessageDiffBranchKey } from '../chat/messageBranch.js';
-import { getMessageDiffMeta, isMessageDiffReverted, isMessageShowingDiffStage, restoreMessageDiffResult, revertMessageDiffResult } from './messageMeta.js';
+import { getMessageDiffMeta, isMessageDiffReverted, restoreMessageDiffResult, revertMessageDiffResult } from './messageMeta.js';
 import { findRelatedRulesForDiffChange } from './relatedRules.js';
 import { requestManualAiRewriteForMessage } from '../aiRewrite/index.js';
 
@@ -253,10 +253,10 @@ export function bindDiffEvents() {
     const syncDiffRevertToggleState = (msg) => {
         const isReverted = isMessageDiffReverted(msg);
         const meta = getMessageDiffMeta(msg);
-        const revertTitle = isReverted ? '恢复上次净化结果（不请求 AI）' : '撤回净化并保护原文';
+        const revertTitle = isReverted ? '恢复撤回前的整条消息（不请求 AI）' : '恢复净化前的整条原文，手动改写也会撤回';
         $('#blai-diff-revert-icon').attr('class', isReverted ? 'fas fa-rotate-right' : 'fas fa-rotate-left');
         $('#blai-diff-revert-text').text(isReverted ? '恢复上次结果' : '撤回净化');
-        $('#blai-diff-revert-toggle').attr('title', revertTitle).prop('disabled', !meta || !isMessageShowingDiffStage(msg, isReverted ? meta.originalMes : meta.programMes));
+        $('#blai-diff-revert-toggle').attr('title', revertTitle).attr('aria-label', revertTitle).prop('disabled', !meta || typeof msg.mes !== 'string');
         $('#blai-diff-mode-toggle').toggle(!isReverted);
     };
 
@@ -267,11 +267,11 @@ export function bindDiffEvents() {
 
     const refreshMessageAfterRevertToggle = (index, msg) => {
         const { chat } = getAppContext();
-        if (!Number.isInteger(index) || index < 0 || !Array.isArray(chat) || !msg) return;
+        if (!Number.isInteger(index) || index < 0 || !msg || chat?.[index] !== msg) return;
+        saveCurrentChatNow();
         refreshMessageDisplay(index, { allowReloadFallback: true, emitRenderedEvent: 'auto' });
         injectDiffButtons([index]);
         renderDiffModalContent(index);
-        queueIncrementalChatSave();
     };
 
     const toggleCurrentDiffRevert = () => {
@@ -327,15 +327,15 @@ export function bindDiffEvents() {
         syncDiffAiRewriteButtonState(msg);
         const contentEl = $('#blai-diff-modal-content');
         if (isMessageDiffReverted(msg)) {
-            const current = !meta ? '历史对比文本已超出保留范围。' : isMessageShowingDiffStage(msg, meta.originalMes) ? '当前显示为原始文本。' : '当前文本与保留原文不同。';
-            contentEl.html(`<div class="blai-diff-empty"><i class="fas fa-shield-halved blai-diff-reverted-icon"></i>此消息已撤回并处于免净化保护状态，${current}可用“恢复上次结果”取回保留结果，或点击“AI 改写”重新生成。历史结果缺失或当前原文已编辑时不可直接恢复。</div>`);
+            const hint = meta ? '点击“恢复上次结果”可找回撤回前的整条消息。' : '历史对比文本已超出保留范围。';
+            contentEl.html(`<div class="blai-diff-empty"><i class="fas fa-shield-halved blai-diff-reverted-icon"></i>此消息已撤回净化，处于免净化保护状态。${hint}</div>`);
             return;
         }
         if (!meta) {
             contentEl.html('<div class="blai-diff-empty">当前消息未触发差异。</div>');
             return;
         }
-        const pairs = ['ai', 'program'].flatMap(section => {
+        const pairs = ['ai', 'program', 'manual'].flatMap(section => {
             const pair = getDiffComparisonForMessage(index, section);
             if (!pair) return [];
             const aiSettings = extension_settings[extensionName].aiRewrite;
@@ -361,12 +361,10 @@ export function bindDiffEvents() {
         if (controller.signal.aborted || diffRuntimeState.currentMessage !== msg
             || getDiffMessageByIndex(index) !== msg || getMessageDiffBranchKey(msg) !== branchKey) return;
         renderedSnapshot = { msg, branchKey, text: msg.mes, meta: JSON.stringify(meta) };
-        const notice = !isMessageShowingDiffStage(msg, meta.programMes)
-            ? '<div class="blai-diff-empty">当前消息与记录的 Veridis 结果不同；下方展示记录的净化阶段。</div>' : '';
         const empty = '<div class="blai-diff-empty">当前消息未触发差异。</div>';
-        contentEl.html(notice + (mode === 'full'
+        contentEl.html(mode === 'full'
             ? `<div class="blai-diff-full-text">${rendered.join('') || empty}</div>`
-            : rendered.join('<hr class="blai-diff-divider">') || empty));
+            : rendered.join('<hr class="blai-diff-divider">') || empty);
     }
 
     diffRuntimeState.diffModalClose = closeDiffModal;

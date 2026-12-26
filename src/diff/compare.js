@@ -121,16 +121,14 @@ export function getTextDiffOperations(oldStr, newStr) {
 function renderDiffOperation(operation, section) {
     if (!operation || !operation.text) return '';
     if (operation.type === 'delete' || operation.type === 'insert') {
-        const attrs = [
-            `class="blai-diff-change"`,
-            `data-blai-diff-type="${operation.type === 'delete' ? 'delete' : 'insert'}"`,
-        ];
+        const tag = operation.type === 'delete' ? 'del' : 'ins';
+        if (section === 'manual') return `<${tag} data-blai-diff-section="manual">${escapeHtml(operation.text)}</${tag}>`;
+        const attrs = ['class="blai-diff-change"', `data-blai-diff-type="${operation.type}"`];
         if (['ai', 'program'].includes(section)) attrs.push(`data-blai-diff-section="${section}"`);
         ['oldStart', 'oldEnd', 'newStart', 'newEnd'].forEach((key) => {
             if (Number.isFinite(Number(operation[key]))) attrs.push(`data-blai-${key.replace(/[A-Z]/g, m => `-${m.toLowerCase()}`)}="${Number(operation[key])}"`);
         });
         if (operation.positionAmbiguous) attrs.push('data-blai-position-ambiguous="true"');
-        const tag = operation.type === 'delete' ? 'del' : 'ins';
         return `<${tag} ${attrs.join(' ')}>${escapeHtml(operation.text)}</${tag}>`;
     }
     return escapeHtml(operation.text);
@@ -220,6 +218,11 @@ function getSnippetPairOperations(pair, operations) {
     ];
     const selected = [];
     for (const operation of operations) {
+        // Keep edits made outside the XML body, including text appended by hand.
+        if (pair.section === 'manual' && operation.type !== 'equal') {
+            selected.push(operation);
+            continue;
+        }
         const intervals = [];
         for (const side of sides) {
             if (operation.type === side.skip) continue;
@@ -292,7 +295,7 @@ export function renderDiffDocument(pairs, mode) {
                 runStart = runEnd;
                 runIndex++;
             }
-            if (parts.some(part => part.type !== 'equal')) {
+            if (parts.some(part => part.type !== 'equal' && (pair.section !== 'manual' || part.text.trim()))) {
                 blocks.push(`<div class="blai-diff-snippet">${renderDiffOperations(parts)}</div>`);
             }
         }

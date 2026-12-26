@@ -1,5 +1,6 @@
 /** Transient viewer interaction only. Comparisons are derived from the selected branch. */
 import { getAppContext } from '../host/appContext.js';
+import { omitVariableUpdates } from '../text/variableUpdates.js';
 import { getMessageDiffMeta } from './messageMeta.js';
 
 export const diffRuntimeState = {
@@ -34,6 +35,13 @@ export function getDiffComparisonForMessage(index, section) {
     const msg = getAppContext().chat?.[index];
     const meta = getMessageDiffMeta(msg);
     if (!meta) return null;
+    if (section === 'manual') {
+        if (meta.reverted || typeof msg.mes !== 'string' || msg.mes === meta.programMes) return null;
+        const visible = text => omitVariableUpdates(text).replaceAll('<StatusPlaceHolderImpl/>', '').trimEnd();
+        const oldText = visible(meta.programMes);
+        const newText = visible(msg.mes);
+        return oldText === newText ? null : { oldText, newText };
+    }
     if (section === 'ai') {
         return meta.aiMes === null ? null : { oldText: meta.originalMes, newText: meta.aiMes };
     }
