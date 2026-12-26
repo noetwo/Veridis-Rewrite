@@ -1,9 +1,9 @@
-// 独立维护版本不得联网：版本区只读本地 manifest，反馈不上传。
+// 独立维护版本不得联网：版本区只读本地 manifest，也没有反馈上传。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readdirSync, readFileSync } from 'node:fs';
 import { initAppContext } from '../src/host/appContext.js';
 import { bindUpdateStatusEvents, initializeUpdateStatus } from '../src/update/status.js';
-import { submitFeedbackPayloadJson } from '../src/feedback/client.js';
 
 class Element {
     constructor(tagName = 'div') {
@@ -76,9 +76,20 @@ test('绑定时直接显示版本，并解绑旧版本留下的检查和更新�
     assert.equal(f.fetchCalls(), 0);
 });
 
-test('反馈提交在联网之前就被拒绝', async () => {
-    let fetchCalls = 0;
-    const fakeFetch = () => { fetchCalls += 1; return Promise.resolve({ ok: true, json: async () => ({ feedbackId: '1' }) }); };
-    await assert.rejects(submitFeedbackPayloadJson('{"title":"x"}', [], fakeFetch), /已关闭反馈上传/);
-    assert.equal(fetchCalls, 0);
+test('源码只保留三处网络请求：AI 改写代理、本地 manifest、OpenCC 词典', () => {
+    const srcDir = new URL('../src/', import.meta.url);
+    const found = [];
+    for (const relative of readdirSync(srcDir, { recursive: true })) {
+        const file = String(relative).replaceAll('\\', '/');
+        if (!file.endsWith('.js')) continue;
+        const text = readFileSync(new URL(file, srcDir), 'utf8');
+        for (const match of text.matchAll(/\bfetch\(|XMLHttpRequest|sendBeacon|new WebSocket|new EventSource\(/g)) {
+            found.push(`${file}:${match[0]}`);
+        }
+    }
+    assert.deepEqual(found.sort(), [
+        'aiRewrite/isolatedRequest.js:fetch(',
+        'host/extensionManifest.js:fetch(',
+        'zh/dictionary.js:fetch(',
+    ]);
 });

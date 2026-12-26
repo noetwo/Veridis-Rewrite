@@ -2,15 +2,12 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { initAppContext } from '../src/host/appContext.js';
-import { defaultSettings, defaultAiRewriteSettings, extensionName, modifiedExtensionName, legacyExtensionName } from '../src/settings/defaults.js';
+import { defaultSettings, extensionName, modifiedExtensionName, legacyExtensionName } from '../src/settings/defaults.js';
 import { bindPresetEvents } from '../src/presets/events.js';
 import { buildPresetEntry } from '../src/presets/model.js';
 import { bindZhEvents } from '../src/zh/events.js';
 import { zhRuntimeState } from '../src/zh/state.js';
 import { getZhDictionaryPackageStats, getZhDictionaryPackageStatus, isZhDictionaryReady, restoreZhDictionaryPackageFromCache } from '../src/zh/dictionary.js';
-import { buildFeedbackPayload } from '../src/feedback/payload.js';
-import { clearAiRewriteDebugLog, getAiRewriteRuntimeLog, recordAiRewriteDebug } from '../src/aiRewrite/debug.js';
-import { parseAiResponse } from '../src/aiRewrite/response.js';
 
 // Redirect only the two unavailable host imports; all extension modules run unchanged.
 const migrationUrl = new URL('../src/settings/migration.js', import.meta.url).href;
@@ -93,15 +90,6 @@ function migrationHarness(shared = makeSettings(), modified = {}, legacy = {}) {
     zhRuntimeState.zhVariantDictionary = null;
     return migrationHost.extension_settings;
 }
-function readers(baseUrl = 'https://fixture.invalid/v1', runtimeLog = []) {
-    return {
-        getPluginVersion: () => 'fixture', getSillyTavernVersion: () => 'fixture',
-        getRuntime: () => 'SillyTavern', getPlatform: () => 'desktop', getMvuSignal: () => 'not_detected',
-        getAiRewriteDiagnosticConfig: () => ({ ...defaultAiRewriteSettings, baseUrl }),
-        getRuntimeLog: () => runtimeLog,
-    };
-}
-const form = { type: 'Bug', area: ['Settings / API'], title: 'Synthetic report', details: 'Synthetic details' };
 
 test('new preset saves temporary rules without replacing the live working list', () => {
     const h = presetHarness();
@@ -222,62 +210,6 @@ test('installed local runtime remains usable without persisted dictionary metada
     assert.equal(isZhDictionaryReady(settings), true);
     assert.equal(getZhDictionaryPackageStatus(settings).ready, true);
     zhRuntimeState.zhVariantDictionary = null;
-});
-
-for (const [raw, safe] of [
-    ['https://user:password@fixture.invalid:8443/v1/chat?token=secret#fragment', 'https://fixture.invalid:8443/v1/chat'],
-    ['https://user:password@fixture.invalid:443/v1?token=secret', 'https://fixture.invalid:443/v1'],
-    ['https://fixture.invalid/v1?token=secret', 'https://fixture.invalid/v1'],
-    ['//user:password@fixture.invalid:8080/v1?token=secret#fragment', '//fixture.invalid:8080/v1'],
-    ['user:password@fixture.invalid:8080/v1?token=secret#fragment', 'fixture.invalid:8080/v1'],
-    ['https://user:password@invalid host:8080/v1#fragment?token=secret', 'https://invalid host:8080/v1'],
-    ['https://fixture.invalid/v1/route@segment?token=secret', 'https://fixture.invalid/v1/route@segment'],
-]) test('feedback base URL removes credentials and suffixes: ' + raw, () => {
-    const payload = buildFeedbackPayload(form, {}, readers(raw));
-    assert.equal(payload.environment.aiRewrite.baseUrl, safe);
-});
-
-test('feedback runtime log removes parse-failure reply preview and parser snippets without changing local logs', () => {
-    makeUi();
-    initAppContext({ extension_settings: { [extensionName]: makeSettings() } });
-    clearAiRewriteDebugLog();
-    const secret = 'SYNTHETIC_REPLY_BODY';
-    assert.throws(() => parseAiResponse(secret, new Map([['item', {}]])));
-    assert.throws(() => parseAiResponse('{"item":' + secret + '}', new Map([['item', {}]])));
-    const local = getAiRewriteRuntimeLog(), before = structuredClone(local);
-    assert.ok(local.some(event => event.details.preview?.includes(secret)));
-    const payload = buildFeedbackPayload(form, { runtimeLog: true }, readers(undefined, local));
-    assert.equal(JSON.stringify(payload.diagnostics.aiRewrite).includes(secret), false);
-    assert.deepEqual(local, before);
-    assert.deepEqual(getAiRewriteRuntimeLog(), before);
-    assert.ok(payload.diagnostics.aiRewrite.some(event => event.stage === 'parse-failed' && event.details.rawLength > 0));
-});
-
-test('feedback strips response-derived errors across request and lifecycle logs but keeps reason codes', () => {
-    makeUi();
-    initAppContext({ extension_settings: { [extensionName]: makeSettings() } });
-    clearAiRewriteDebugLog();
-    const secret = 'SYNTHETIC_UNKNOWN_REPLY_KEY';
-    let responseError;
-    try { parseAiResponse(JSON.stringify({ [secret]: 'Synthetic reply' }), new Map([['item', {}]])); }
-    catch (error) { responseError = error; }
-    assert.ok(responseError?.message.includes(secret));
-    const stages = ['boundary-repair-failed', 'request-error', 'retry', 'run-error',
-        'fetch-failure', 'fetch-failure-ignored', 'streaming-processor-install-failed'];
-    stages.forEach(stage => recordAiRewriteDebug(stage, { reason: responseError.message, attempt: 1 }));
-    recordAiRewriteDebug('apply-skip', { reason: 'unchanged', itemCount: 2 });
-    const local = getAiRewriteRuntimeLog(), before = structuredClone(local);
-    const payload = buildFeedbackPayload(form, { runtimeLog: true }, readers(undefined, local));
-    const projected = payload.diagnostics.aiRewrite;
-    assert.equal(JSON.stringify(projected).includes(secret), false);
-    stages.forEach(stage => {
-        const event = projected.find(event => event.stage === stage);
-        assert.equal(Object.hasOwn(event.details, 'reason'), false);
-        assert.equal(event.details.attempt, 1);
-    });
-    assert.equal(projected.find(event => event.stage === 'apply-skip').details.reason, 'unchanged');
-    assert.deepEqual(local, before);
-    assert.deepEqual(getAiRewriteRuntimeLog(), before);
 });
 
 // Keep hooks alive through fresh-boot imports, then release their test-only host fixture.

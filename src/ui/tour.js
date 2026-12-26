@@ -125,7 +125,7 @@ const mainSteps = [
     { page: 'clean', title: '深度净化', badge: '高级', body: '深度净化批量处理已有的角色、聊天分支、User 设定、世界书和相关数据。\n\n第一次打开深度净化时会显示独立导览。', target: deepCleanLaunchTourTarget },
     { page: 'tools', title: '工具页', badge: '高级 / 按需', body: '这里包含预设绑定解析、反馈与诊断、输入框 AI 改写快捷键、净化结果楼层数、Shujuku 数据库自动净化和简繁转换 (OpenCC) 等附加功能。', target: toolsPageTourTarget },
     { page: 'tools', title: '净化结果楼层数', badge: '按需', body: '这里设置可以查看多少个最近楼层的插件净化结果。\n\n例如设置为 5 条时，Veridis Rewrite 会保留最近 5 个可追踪楼层的净化结果供查看和审查。\n\n这个设置只控制净化结果的保留 / 查看范围，不会改变净化规则本身。', target: 'label[for="blai-diff-limit-input"]' },
-    { page: 'tools', title: '反馈与诊断', badge: '排查问题 / 提交反馈', body: '排查 AI 改写问题时，可在「AI 上下文」查看本次实际发送给 AI 的内容和返回结果；这些内容只在本地显示。\n\n提交匿名反馈前会先展示完整 JSON 预览，只有你选择的诊断附件会随反馈发送。', target: '.blai-tools-feedback-section' },
+    { page: 'tools', title: '反馈与诊断', badge: '排查问题', body: '排查 AI 改写问题时，可在「AI 上下文」查看本次实际发送给 AI 的内容和返回结果。\n\n运行日志、AI 上下文和 Deep Clean 诊断都只保存在本机，不会上传。', target: '.blai-tools-feedback-section' },
     { title: 'Veridis Rewrite 界面导览完成', body: '首页用于管理规则集和规则；\nAI 页面配置 AI 改写；\n净化页面包含标签作用范围和深度净化；\n工具页面包含附加设置、净化结果、反馈与诊断以及第三方集成。', centered: true, finish: '完成导览' },
 ];
 

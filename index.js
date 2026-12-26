@@ -30,21 +30,10 @@ import { createDefaultSettings, ensureSettingsShape, maybeCopyLegacySettings, ma
 import { syncComposerButtonScript } from './src/aiRewrite/composerButton.js';
 import { readExtensionManifest } from './src/host/extensionManifest.js';
 import { resolveExtensionIdentity } from './src/host/extensionIdentity.js';
-import { collectInstalledEnabledExtensions, getEnabledExtensionExternalIds } from './src/feedback/payload.js';
 import { bindUpdateStatusEvents, initializeUpdateStatus } from './src/update/status.js';
 
 const { extension_settings, getContext: getSillyTavernContext } = extensionsModule;
 const { externalId: veridisExternalId, folderName: veridisExtensionFolderName, templateDirectory } = resolveExtensionIdentity(import.meta.url);
-
-function getCoarsePlatform() {
-    const platform = String(globalThis.navigator?.userAgentData?.platform || globalThis.navigator?.platform || '').toLowerCase();
-    if (platform.includes('win')) return 'Windows';
-    if (platform.includes('android')) return 'Android';
-    if (platform.includes('iphone') || platform.includes('ipad') || platform.includes('ios')) return 'iOS';
-    if (platform.includes('mac')) return 'macOS';
-    if (platform.includes('linux')) return 'Linux';
-    return 'Unknown';
-}
 
 const readHostExtensionManifest = (externalId) => readExtensionManifest(externalId, extensionsModule.getExtensionManifest);
 
@@ -71,39 +60,6 @@ initAppContext({
     veridisExternalId,
     veridisExtensionFolderName,
     readExtensionManifest: readHostExtensionManifest,
-    getSillyTavernVersion: () => scriptModule.CLIENT_VERSION,
-    getAiRewriteDiagnosticConfig: () => {
-        const aiRewrite = extension_settings[extensionName].aiRewrite;
-        return {
-            baseUrl: aiRewrite.baseUrl,
-            model: aiRewrite.model,
-            temperature: aiRewrite.temperature,
-            topP: aiRewrite.topP,
-            topK: aiRewrite.topK,
-            frequencyPenalty: aiRewrite.frequencyPenalty,
-            presencePenalty: aiRewrite.presencePenalty,
-            repetitionPenalty: aiRewrite.repetitionPenalty,
-            maxTokens: aiRewrite.maxTokens,
-            timeoutMs: aiRewrite.timeoutMs,
-            maxRetries: aiRewrite.maxRetries,
-            maxItemsPerRequest: aiRewrite.maxItemsPerRequest,
-            maxContextChars: aiRewrite.maxContextChars,
-        };
-    },
-    getCoarsePlatform,
-    getInstalledEnabledExtensions: async () => {
-        const externalIds = getEnabledExtensionExternalIds({
-            extensionNames: extensionsModule.extensionNames,
-            extensionTypes: extensionsModule.extensionTypes,
-            disabledExtensions: extension_settings.disabledExtensions,
-            veridisExternalId,
-        });
-        const manifestsByExternalId = Object.fromEntries(await Promise.all(externalIds.map(async (externalId) => [
-            externalId,
-            await readHostExtensionManifest(externalId),
-        ])));
-        return collectInstalledEnabledExtensions({ externalIds, manifestsByExternalId });
-    },
 });
 
 jQuery(() => {

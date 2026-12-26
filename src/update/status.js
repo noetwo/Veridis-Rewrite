@@ -44,11 +44,6 @@ function projectToolsVersion(message, version = null) {
     content.append(details);
 }
 
-/** There is no upstream release to compare against, so the feedback form never shows an outdated-version warning. */
-export function projectFeedbackUpdateWarning() {
-    document.getElementById('blai-feedback-form')?.querySelector('.blai-feedback-update-warning')?.remove();
-}
-
 /** Reads only the installed manifest; no remote repository is contacted. */
 export async function initializeUpdateStatus() {
     projectToolsVersion('正在读取版本信息…');

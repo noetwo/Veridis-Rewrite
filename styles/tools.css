@@ -681,12 +681,6 @@
     text-wrap: pretty;
 }
 
-#blai-purifier-popup .blai-tools-feedback-copy > .blai-tools-feedback-privacy {
-    margin-top: 2px;
-    color: color-mix(in srgb, var(--text-secondary) 86%, var(--text-main));
-    font-size: calc(9px * var(--blai-ui-font-scale, 1));
-}
-
 #blai-purifier-popup .blai-tools-feedback-action:active {
     transform: translateY(1px) scale(.985);
 }

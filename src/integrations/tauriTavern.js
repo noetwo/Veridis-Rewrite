@@ -16,10 +16,6 @@ export function isTauriTavernHost() {
     return Boolean(root.__TAURITAVERN__ || root.__TAURITAVERN_MAIN_READY__ || root.__TAURI_RUNNING__ === true);
 }
 
-export function getVeridisRuntimeLabel() {
-    return isTauriTavernHost() ? 'TauriTavern' : 'SillyTavern Web';
-}
-
 export async function waitForTauriTavernReady() {
     if (!isTauriTavernHost()) return false;
 
