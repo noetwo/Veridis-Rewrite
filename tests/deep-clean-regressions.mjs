@@ -536,6 +536,38 @@ test('Deep Clean whole-message targets contain prose only, even after a Program 
     assert.equal(scanResult.aiHitCount, 1);
 });
 
+test('Deep Clean rewrites a whole sentence around quoted terms after a length-changing Program edit', async t => {
+    harness(t);
+    const previousRouter = globalThis.CultivationRuleRouter;
+    globalThis.CultivationRuleRouter = {};
+    t.after(() => { globalThis.CultivationRuleRouter = previousRouter; });
+    const input = {
+        processingMode: 'program-ai', messageAiScope: 'body', processingSemantics: { aiXmlScopeTag: 'content' },
+        preset: { aiRewrite: { promptTemplate: '{{annotatedSource}}' }, rules: [{ subRules: [
+            { mode: 'text', rewriteMode: 'program', targets: ['甲'], replacements: ['甲乙丙'] },
+            { mode: 'text', rewriteMode: 'ai', targets: ['目光落在'], aiPromptTemplate: '改写目光。' },
+        ] }] },
+        aiConnection: { baseUrl: 'https://fixture.invalid/v1', apiKey: 'fixture-key', model: 'fixture-model' },
+    };
+    const originalText = '外部<content>编号甲。她的目光落在“OFF”上。灯灭了。</content>';
+    const contentItems = [{ kind: 'assistant-swipe', originalText, aiEligible: true, programEligible: true }];
+    const scanResult = await scanDeepCleanContentItems(input, contentItems);
+    const programProposedResults = processDeepCleanProgramCandidates(input, contentItems, scanResult);
+    const run = { input, contentItems, scanResult, programProposedResults };
+    run.aiRequestPlan = planDeepCleanAiRequests(run);
+    const { prompt } = renderDeepCleanAiRequest(run, run.aiRequestPlan.requests[0]);
+    assert.match(prompt, /编号甲乙丙。<rewrite_target [^>]+>她的目光落在“OFF”上。<\/rewrite_target>灯灭了。/);
+    assert.doesNotMatch(prompt, /外部/);
+    assert.ok(prompt.includes('未命中规则的对白逐字保留'));
+    globalThis.fetch = async () => jsonResponse({ choices: [{ message: {
+        content: JSON.stringify({ 'item-0-hit-1': '她看着“OFF”。' }),
+    } }] });
+    const result = await executeDeepCleanAiRequests(run);
+    assert.deepEqual(result.aiFailedItemIndexes, []);
+    assert.equal(result.aiProposedResults[0].aiCandidate, '外部<content>编号甲乙丙。她看着“OFF”。灯灭了。</content>');
+    assert.equal(contentItems[0].originalText, originalText);
+});
+
 test('Program-only Deep Clean does not execute dormant AI deletion candidates', async t => {
     harness(t);
     const input = { processingMode: 'program', processingSemantics: {}, preset: { rules:[{ subRules:[

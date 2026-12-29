@@ -66,59 +66,6 @@ export function getOccurrenceProgramFallbackText(occurrence, sourceText) {
     return occurrence.programFallbackText;
 }
 
-function addDelimitedSentenceWrappers(text, range, open, close, wrappers) {
-    let cursor = range.start;
-    while (cursor < range.end) {
-        const openStart = text.indexOf(open, cursor);
-        if (openStart < 0 || openStart >= range.end) break;
-        const closeStart = text.indexOf(close, openStart + open.length);
-        if (closeStart < 0 || closeStart >= range.end) break;
-        wrappers.push({
-            start: openStart,
-            end: closeStart + close.length,
-            interiorStart: openStart + open.length,
-            interiorEnd: closeStart,
-        });
-        cursor = closeStart + close.length;
-    }
-}
-
-function addAsteriskSentenceWrappers(text, range, marker, wrappers) {
-    const markers = [];
-    for (let cursor = range.start; cursor < range.end;) {
-        const token = text.startsWith('**', cursor) ? '**' : text[cursor] === '*' ? '*' : '';
-        if (!token) {
-            cursor += 1;
-            continue;
-        }
-        if (token === marker) markers.push(cursor);
-        cursor += token.length;
-    }
-    for (let index = 0; index + 1 < markers.length; index += 2) {
-        const openStart = markers[index];
-        const closeStart = markers[index + 1];
-        wrappers.push({
-            start: openStart,
-            end: closeStart + marker.length,
-            interiorStart: openStart + marker.length,
-            interiorEnd: closeStart,
-        });
-    }
-}
-
-function collectSentenceWrappers(text, range) {
-    const wrappers = [];
-    addDelimitedSentenceWrappers(text, range, '“', '”', wrappers);
-    addDelimitedSentenceWrappers(text, range, '‘', '’', wrappers);
-    addDelimitedSentenceWrappers(text, range, '「', '」', wrappers);
-    addDelimitedSentenceWrappers(text, range, '『', '』', wrappers);
-    addDelimitedSentenceWrappers(text, range, '（', '）', wrappers);
-    addDelimitedSentenceWrappers(text, range, '(', ')', wrappers);
-    addAsteriskSentenceWrappers(text, range, '*', wrappers);
-    addAsteriskSentenceWrappers(text, range, '**', wrappers);
-    return wrappers;
-}
-
 function sentenceAt(sentences, offset) {
     let left = 0, right = sentences.length;
     while (left < right) {
@@ -129,67 +76,18 @@ function sentenceAt(sentences, offset) {
     return sentences[left]?.start <= offset ? sentences[left] : null;
 }
 
-function getSentenceSpan(text, match, range, wrappers, cache) {
-    const key = range.start + ':' + range.end;
-    if (!cache.has(key)) cache.set(key, splitTextRangeIntoSentences(text, range));
-    const sentences = cache.get(key);
+function getSentenceSpan(text, match, range, cache) {
+    if (!cache.has(range)) {
+        cache.set(range, splitTextRangeIntoSentences(text, range, { groupInline: true }));
+    }
+    const sentences = cache.get(range);
     const first = sentenceAt(sentences, match.start);
     const last = sentenceAt(sentences, match.end - 1);
-    if (!first || !last) return { start: match.start, end: match.end };
-
-    let start = first.start;
-    let advanced = true;
-    while (advanced) {
-        const precedingClosers = wrappers.filter((wrapper) => wrapper.interiorEnd === start);
-        const nextStart = precedingClosers.length > 0 ? Math.max(...precedingClosers.map((wrapper) => wrapper.end)) : start;
-        advanced = nextStart > start && nextStart <= match.start;
-        if (advanced) start = nextStart;
-    }
-
-    let end = last.end;
-    let extended = true;
-    while (extended) {
-        const targetClosers = wrappers.filter((wrapper) => wrapper.start >= start
-            && wrapper.start < end
-            && wrapper.interiorEnd === end);
-        const nextEnd = targetClosers.length > 0 ? Math.max(...targetClosers.map((wrapper) => wrapper.end)) : end;
-        extended = nextEnd > end;
-        if (extended) end = nextEnd;
-    }
-    while (start < match.start && /\s/u.test(text[start])) start += 1;
-    while (end > match.end && /\s/u.test(text[end - 1])) end -= 1;
+    let start = first?.start ?? match.start;
+    let end = last?.end ?? match.end;
+    while (start < match.start && /\s/u.test(text[start])) start++;
+    while (end > match.end && /\s/u.test(text[end - 1])) end--;
     return { start, end };
-}
-
-function getTextUnitSentences(text, range) {
-    return splitTextRangeIntoSentences(text, range)
-        .filter((sentence) => text.slice(sentence.start, sentence.end)
-            .replace(/[“”‘’「」『』（）()*]/gu, '')
-            .trim() !== '');
-}
-
-function getRewriteTargetRange(text, match, editableRange, wrappers, cache) {
-    const containing = wrappers
-        .filter((wrapper) => match.start >= wrapper.interiorStart && match.end <= wrapper.interiorEnd)
-        .map((wrapper) => ({
-            wrapper,
-            interiorRange: { start: wrapper.interiorStart, end: wrapper.interiorEnd },
-        }));
-    const multiSentenceWrapper = containing
-        .map((entry) => ({
-            ...entry,
-            sentenceCount: entry.wrapper.sentenceCount ??= getTextUnitSentences(text, entry.interiorRange).length,
-        }))
-        .filter((entry) => entry.sentenceCount > 1)
-        .sort((left, right) => (left.wrapper.end - left.wrapper.start) - (right.wrapper.end - right.wrapper.start))[0];
-    const targetRange = { ...(multiSentenceWrapper?.interiorRange || editableRange) };
-    // Neighboring wrapped prose is a separate unit, even without a sentence terminator.
-    for (const wrapper of wrappers) {
-        if (wrapper.end <= match.start) targetRange.start = Math.max(targetRange.start, wrapper.end);
-        if (wrapper.start >= match.end) targetRange.end = Math.min(targetRange.end, wrapper.start);
-    }
-
-    return getSentenceSpan(text, match, targetRange, wrappers, cache);
 }
 
 function coalesceOverlappingRewriteTargets(targets) {
@@ -230,14 +128,13 @@ export function buildRewriteItems(text, matches, settings, aiSettings, options =
     const source = String(text || '');
     if (!Array.isArray(matches) || matches.length === 0) return [];
     const { segments, editable } = options.scope ?? analyzeAiScope(source, settings, aiSettings);
-    const wrappers = new Map(), sentences = new Map();
+    const sentences = new Map();
     const targets = [];
 
     for (const match of matches) {
         const editableRange = editable.find((range) => match.start >= range.start && match.end <= range.end);
         if (!editableRange) continue;
-        if (!wrappers.has(editableRange)) wrappers.set(editableRange, collectSentenceWrappers(source, editableRange));
-        const target = getRewriteTargetRange(source, match, editableRange, wrappers.get(editableRange), sentences);
+        const target = getSentenceSpan(source, match, editableRange, sentences);
         if (target.start > match.start || target.end < match.end || target.start >= target.end) continue;
         targets.push({ ...target, match });
     }

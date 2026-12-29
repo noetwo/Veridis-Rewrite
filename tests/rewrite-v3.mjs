@@ -10,7 +10,7 @@ import { extensionName, defaultSettings } from '../src/settings/defaults.js';
 import { markRulesDataDirty } from '../src/rules/state.js';
 import { compileProcessors, countScopedProcessorMatches, applyScopedCompiledReplacements } from '../src/rules/engine.js';
 import { getMessageDiffMeta } from '../src/diff/messageMeta.js';
-import { collectAiMatches, collectAiXmlScopeSegments } from '../src/aiRewrite/matching.js';
+import { buildRewriteItems, collectAiMatches, collectAiXmlScopeSegments } from '../src/aiRewrite/matching.js';
 import { resetAiRewriteRuntimeState, runAiRewriteForMessageNow } from '../src/aiRewrite/runtime.js';
 
 const rule = (target, replacement, rewriteMode = 'program', mode = 'text') => ({
@@ -122,6 +122,69 @@ test('Luker truncated middle round is preview only, the merged text is committed
     await finish(msg.mes + 'tail');
     assert.equal(msg.mes, 'old!tail');
     assert.equal(getMessageDiffMeta(msg).originalMes, 'oldtail');
+});
+
+function targetsFor(text, cues, xmlScopeTag = '') {
+    const settings = { scopeTags: [], scopeTagMode: 'protect', rules: [
+        { subRules: cues.map(cue => ({ mode: 'text', rewriteMode: 'ai', targets: [cue], aiPromptTemplate: '改写' + cue })) },
+    ] };
+    const ai = { xmlScopeTag, protectXmlComments: true };
+    const hits = collectAiMatches(text, settings, ai);
+    return buildRewriteItems(text, hits, settings, ai);
+}
+
+for (const sentence of [
+    '她的目光落在状态栏的“OFF”上。',
+    '她的目光落在文件上的「已审核」印章上。',
+    '他的目光落在[缴费指南](https://example.invalid/help?id=54)上。',
+    '她的目光落在**第七封信**上。',
+    '他的目光落在标签（批号 A. 3）上。',
+    '她的目光落在按钮（要打开吗？）上。',
+    '他移开目光，低声说：「你真的以为我不知道？」',
+    '她移开目光问：“你看清了‘出口’吗？”',
+    '她移开目光说："Time is up."',
+    "她移开目光说：'Don't go.'",
+    '她移开目光说：「我听到他说『快走！』」',
+    '她移开目光说：「**快走！**」',
+    '她移开目光说：「我去过。没人答应。」',
+    '她移开目光，看着温度计上的 1.57。',
+]) test('AI keeps the complete sentence: ' + sentence, () => {
+    const text = '上一句。  ' + sentence + '下一句。';
+    const items = targetsFor(text, ['目光']);
+    assert.deepEqual(items.map(i => i.text), [sentence]);
+    assert.equal(items[0].start, text.indexOf(sentence));
+    assert.equal(items[0].matches[0].relativeStart, sentence.indexOf('目光'));
+});
+
+test('whole speech and attribution share one target with the applicable rules', () => {
+    const sentence = '值班员低声说：「她在这儿等你。」';
+    const items = targetsFor('「别问！」' + sentence + '「谢谢。」', ['低声', '：', '这儿']);
+    assert.deepEqual(items.map(i => i.text), [sentence]);
+    assert.deepEqual(items[0].matches.map(m => m.matchedText), ['低声', '：', '这儿']);
+});
+
+test('a colon cue alone includes the following speech, even in an XML body', () => {
+    const sentence = '许遥说：「那把钥匙是我的。」';
+    const items = targetsFor('旁白：<content>' + sentence + '下一句。</content>', ['：'], 'content');
+    assert.deepEqual(items.map(i => i.text), [sentence]);
+});
+
+test('isolated passages, line breaks and protected data still bound AI targets', () => {
+    const text = '<content>「极其清晰。」「下一句。」\r\n极其明亮<br/>别动。极其安静'
+        + '<!--隐藏-->' + '不动。极其干净' + String.fromCharCode(96) + 'code' + String.fromCharCode(96)
+        + '不动。极其柔软<UpdateVariable>极其隐私</UpdateVariable>结尾。</content>极其靠后。';
+    assert.deepEqual(targetsFor(text, ['极其'], 'content').map(i => i.text),
+        ['「极其清晰。」', '极其明亮', '极其安静', '极其干净', '极其柔软']);
+});
+
+test('unmatched quotes cannot swallow later sentences or paragraphs', () => {
+    const text = '“她极其认真。下一句。\n「另一句。」他极其安静。';
+    assert.deepEqual(targetsFor(text, ['极其']).map(i => i.text), ['“她极其认真。', '他极其安静。']);
+});
+
+test('a sentence in quotes may contain a protected entity without absorbing the other side', () => {
+    const parts = targetsFor('旁白。她极其认真地说：「甲<UpdateVariable>保密</UpdateVariable>乙。」', ['极其']);
+    assert.deepEqual(parts.map(item => item.text), ['她极其认真地说：「甲']);
 });
 
 test('nested identical XML names select the full outer body', () => {

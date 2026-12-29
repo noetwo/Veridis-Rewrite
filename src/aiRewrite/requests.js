@@ -3,7 +3,6 @@ import { getTaskFreshnessIssue } from './task.js';
 import { aiRewriteState } from './state.js';
 import { recordAiRewriteDebug } from './debug.js';
 import { redactAiRequestCredentials } from './communicationMonitor.js';
-import { getBoundaryRepairItems, repairBoundaryCopies } from './boundaryRepair.js';
 import { isAiRewriteRequestFormatError, isBadRequestError, requestAiRewrite } from './generation.js';
 import { groupRewriteItemsByPrompt, normalizeLimit, renderPrompt } from './planning.js';
 import { isAiRewriteResponseFormatError, parseAiResponse } from './response.js';
@@ -14,32 +13,19 @@ async function requestGroup(task, group, offset, total) {
     const timeout = normalizeLimit(aiSettings.timeoutMs, defaultAiRewriteSettings.timeoutMs, 1000, 120000);
     const attempts = normalizeLimit(aiSettings.maxRetries, 2, 0, 5) + 1;
     const prompt = renderPrompt(task.snapshotText, group.items, task.settings, aiSettings, group.promptTemplate, task.scope);
-    let repairTried = false;
     for (let attempt = 1; attempt <= attempts; attempt++) {
         if (aiRewriteState.runningTask !== task || getTaskFreshnessIssue(task)) return null;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort('timeout'), timeout);
         aiRewriteState.activeController = controller;
         aiRewriteState.activeTask = task;
-        const send = value => requestAiRewrite(value, aiSettings, controller.signal, task);
         try {
             notifyAiRewriteProgress(task, offset + 1, total, attempt, attempts);
             recordAiRewriteDebug('request-group', { generationId, attempt, group: group.key, groupItemCount: group.items.length });
-            const raw = await send(prompt);
+            const raw = await requestAiRewrite(prompt, aiSettings, controller.signal, task);
             if (getTaskFreshnessIssue(task)) return null;
-            const accepted = parseAiResponse(raw, new Map(group.items.map(item => [item.id, item])));
-            if (!repairTried && getBoundaryRepairItems(task, group.items, accepted).length) {
-                repairTried = true;
-                try {
-                    const repairedCount = await repairBoundaryCopies(task, group, accepted, send);
-                    recordAiRewriteDebug('boundary-repair-result', { generationId, repairedCount });
-                } catch (error) {
-                    if (controller.signal.aborted) throw error;
-                    recordAiRewriteDebug('boundary-repair-failed', { reason: error?.message }, 'warn');
-                }
-            }
             controller.signal.throwIfAborted();
-            return accepted;
+            return parseAiResponse(raw, new Map(group.items.map(item => [item.id, item])));
         } catch (error) {
             const { signal } = controller;
             if (signal.aborted && signal.reason !== 'timeout') {

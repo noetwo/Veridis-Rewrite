@@ -1,12 +1,12 @@
-# 词汇映射 3.0 · 消息处理与保存
+# 词汇映射 3.1 · 消息处理与保存
 
 ## 一条回复怎么处理
 
 1. 酒馆开始生成时，`host/generationLifecycle.js` 建立本轮会话，绑定聊天、楼层和消息对象。切换聊天、删除目标、改变回复分支时，旧任务失效。
 2. `rules/compile.js` 一次遍历生成普通处理器、临时预览处理器和 AI 匹配器。规则变化时，编辑器调用 `markRulesDataDirty()` 清除缓存。扫描与替换共用 `rules/scopeTags.js` 的可编辑区间。
 3. `host/streaming.js` 从宿主已提交的原文生成预览。普通规则选中的随机候选可在下一帧复用。AI 临时替换只交给显示层。Luker 的中间续写轮不写回，延后通知的终帧等宿主完成追加才处理。
-4. `aiRewrite/scope.js` 在原文上计算正文、可编辑区和请求隐藏区。匹配和回填都使用原文位置。裁剪和脱敏发生在 `aiRewrite/planning.js` 生成请求时。
-5. `aiRewrite/runtime.js` 协调宿主终稿与模型响应，先到的一方等待另一方。每轮只允许一个自动任务。`task.js` 检查消息和分支，`requests.js` 负责分组、超时和重试，`status.js` 只管进度和按钮。
+4. `aiRewrite/scope.js` 在原文上计算正文、可编辑区和请求隐藏区。匹配和回填都使用原文位置。`aiRewrite/matching.js` 按可编辑区缓存分句结果，启用 `groupInline` 后，同一行内的成对引号和括号作为整体参与分句。透视对比沿用原来的分句方式。裁剪和脱敏发生在 `aiRewrite/planning.js` 生成请求时。
+5. `aiRewrite/runtime.js` 协调宿主终稿与模型响应，先到的一方等待另一方。每轮只允许一个自动任务。`task.js` 检查消息和分支，`requests.js` 负责分组、超时和请求失败重试。收到有效结果后不追加边界纠正请求。`status.js` 只管进度和按钮。
 6. `aiRewrite/apply.js` 在当前正文中核对句子位置，合并成功结果或采用失败回退，再运行普通规则。若没有 AI 任务，`chat/cleanse.js` 直接计算普通规则结果。
 7. 两条路径都进入 `chat/commit.js`，在写入前核对消息、分支和旧记录。写入后同步 Swipe、透视记录、显示和保存。手动操作立即提交给宿主，生成中的写入配合宿主追加顺序处理。
 

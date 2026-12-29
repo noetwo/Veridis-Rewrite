@@ -25,7 +25,7 @@ $env:VERIDIS_SSE_SOURCE = 'C:\path\to\Luker\public\scripts\lib\event-source-stre
 node --test tests/streaming.mjs
 ```
 
-3.0 的消息处理测试已纳入 `npm test`。可用 `node --test tests/rewrite-v3.mjs` 单独检查预览、AI 开关、提前或延迟回填、取消、续写、保护范围和请求重试。
+3.1 的消息处理测试已纳入 `npm test`。可用 `node --test tests/rewrite-v3.mjs` 单独检查预览、AI 开关、提前或延迟回填、取消、续写、保护范围和请求重试。
 
 千千结 DOM/事件契约测试需要固定版本的 `inline-renderer.js`、`backend-client.js`，放在同一个目录中：
 
@@ -61,9 +61,9 @@ npm run test:startup
 示例使用 POSIX 环境变量写法；PowerShell 中使用 `$env:变量名='值'` 后运行相同的 npm 命令。
 
 
-## 修复22补充
+## 兼容性与整句回归
 
-`npm test` 包含本地时间显示、边界回抄、一次受限纠正、取消和过期写回检查。测试正文为合成示例。
+`npm test` 包含本地时间显示、整句选取、目标外回抄、单次请求、取消和过期写回检查。测试正文为合成示例。
 
 TauriTavern 路由契约测试另行运行 `npm run test:tauri`。设置 `VERIDIS_TAURI_REFERENCE` 为外部 fixture 目录，并从固定提交 `fff9af0333be97697be2313981699ab0ce35c236` 下载以下文件，分别保存为：
 

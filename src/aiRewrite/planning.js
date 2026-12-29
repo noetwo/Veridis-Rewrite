@@ -6,7 +6,7 @@ import { recordAiRewriteDebug } from './debug.js';
 export { collectScopeRanges };
 
 const retiredCandidatesPlaceholder = '{{localFallbackCandidatesJson}}';
-const responseGuard = `输出必须是一个 JSON 对象，键必须恰好为本次全部 rewrite_target 的 id。每个值必须是直接替换对应完整目标文本的完整结果字符串；空字符串表示删除整个目标文本。不得输出解释、代码块或标签外包装。`;
+const responseGuard = `可在目标内调整句式和衔接。未命中规则的对白逐字保留，保留说话人归属、引号和链接地址，不复制目标外的文字。\n输出必须是一个 JSON 对象，键必须恰好为本次全部 rewrite_target 的 id。每个值必须是直接替换对应完整目标文本的完整结果字符串；空字符串表示删除整个目标文本。不得输出解释、代码块或标签外包装。`;
 
 export function normalizeLimit(value, fallback, min, max) {
     const parsed = Number(value);
