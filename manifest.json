@@ -1,10 +1,10 @@
 {
     "display_name": "词汇映射",
     "loading_order": 110,
-    "js": "release/3.2.2-f0ffaded2b38/index.js",
-    "css": "release/3.2.2-f0ffaded2b38/style.css",
+    "js": "release/3.2.3-6a6b67b8e56b/index.js",
+    "css": "release/3.2.3-6a6b67b8e56b/style.css",
     "author": "Veridis",
-    "version": "3.2.2",
+    "version": "3.2.3",
     "description": "支持精准改写、可选语义巡检、提示词对比、整条撤回与批量净化。",
-    "update_note": "3.2.2 取消普通聊天和深度净化的语义补改句数上限，允许直接删除整句赘述。语义补改保留对白和保护区，整条回复的正文不能删空。更新后刷新页面即可加载。"
+    "update_note": "3.2.3 在净化前文透视中开启「相关规则」，即可在每处 AI 改动上方查看类型和规则名。同句同时命中时并列显示常规命中和语义参与。关闭后恢复原有显示。无需重新请求 AI。更新后请刷新页面。"
 }

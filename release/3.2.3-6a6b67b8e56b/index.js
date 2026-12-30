@@ -11755,16 +11755,18 @@ function applyFragmentEdit(chat, draft, value) {
 function escapeHtml(value = "") {
   return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
+function sourceGroups(source) {
+  const names = (list) => Array.isArray(list) ? list.filter((name) => typeof name === "string" && name.trim()).join("、") : "";
+  const rules = names(source?.rules), semantic = names(source?.semantic);
+  const groups = [];
+  if (rules)
+    groups.push({ key: "rules", label: "常规命中", text: rules });
+  if (semantic)
+    groups.push({ key: "semantic", label: rules ? "语义参与" : "语义补改", text: semantic });
+  return groups;
+}
 function describeSource(source) {
-  const labels = [];
-  for (const [label, names] of [["常规命中", source?.rules], ["语义补改", source?.semantic]]) {
-    if (!Array.isArray(names))
-      continue;
-    const text = names.filter((name) => typeof name === "string").join("、");
-    if (text)
-      labels.push(label + " · " + text);
-  }
-  return labels.join(" / ");
+  return sourceGroups(source).map(({ label, text }) => label + " · " + text).join(" / ");
 }
 function renderDiffOperation(operation, section) {
   if (!operation || !operation.text)
@@ -12201,7 +12203,7 @@ function bindDiffEvents() {
     $("#blai-diff-modal").toggleClass("blai-diff-related-mode", enabled);
     $("#blai-diff-related-mode-icon").attr("class", enabled ? "fa-solid fa-crosshairs blai-related-active-icon" : "fa-solid fa-crosshairs");
     $("#blai-diff-related-mode-text").text(enabled ? "相关规则：开启" : "相关规则：关闭");
-    $("#blai-diff-related-mode-toggle").attr("title", enabled ? "关闭相关规则模式" : "查看本句改写来源，未记录时推测相关规则");
+    $("#blai-diff-related-mode-toggle").attr("aria-pressed", String(enabled)).attr("title", enabled ? "隐藏规则名，点击差异可编辑或还原" : "在 AI 改动上方显示规则类型和名称");
     if (!enabled)
       closeDiffRelatedModal();
   };

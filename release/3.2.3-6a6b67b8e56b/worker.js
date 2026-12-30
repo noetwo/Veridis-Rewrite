@@ -96,16 +96,18 @@ function omitVariableUpdates(text) {
 function escapeHtml(value = "") {
   return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
+function sourceGroups(source) {
+  const names = (list) => Array.isArray(list) ? list.filter((name) => typeof name === "string" && name.trim()).join("、") : "";
+  const rules = names(source?.rules), semantic = names(source?.semantic);
+  const groups = [];
+  if (rules)
+    groups.push({ key: "rules", label: "常规命中", text: rules });
+  if (semantic)
+    groups.push({ key: "semantic", label: rules ? "语义参与" : "语义补改", text: semantic });
+  return groups;
+}
 function describeSource(source) {
-  const labels = [];
-  for (const [label, names] of [["常规命中", source?.rules], ["语义补改", source?.semantic]]) {
-    if (!Array.isArray(names))
-      continue;
-    const text = names.filter((name) => typeof name === "string").join("、");
-    if (text)
-      labels.push(label + " · " + text);
-  }
-  return labels.join(" / ");
+  return sourceGroups(source).map(({ label, text }) => label + " · " + text).join(" / ");
 }
 function recordedOperations({ section, oldText, newText, aiSources }, oldProjection, newProjection) {
   if (section !== "ai" || !Array.isArray(aiSources) || !aiSources.length)
@@ -276,8 +278,21 @@ function renderDiffOperation(operation, section) {
   }
   return escapeHtml(operation.text);
 }
-function renderDiffOperations(operations = []) {
-  return operations.map((operation) => renderDiffOperation(operation, operation.section)).join("");
+function renderDiffOperations(operations, sources) {
+  const pending = new Set;
+  for (const op of operations) {
+    if (op.section === "ai" && op.type !== "equal")
+      pending.add(op.sourceIndex);
+  }
+  return operations.map((op) => {
+    const html = renderDiffOperation(op, op.section);
+    if (!pending.delete(op.sourceIndex))
+      return html;
+    const groups = sourceGroups(sources?.[op.sourceIndex]);
+    const names = groups.map(({ key, label, text }) => `<span><b class="blai-origin-${key}">${label}</b>${escapeHtml(text)}</span>`).join("");
+    const unknown = sources?.length ? "来源无法核对" : "来源未记录";
+    return `<span class="blai-diff-origins">${names || unknown}</span>` + html;
+  }).join("");
 }
 function projectDifferenceText(value) {
   const source = String(value ?? "");
@@ -401,7 +416,7 @@ function renderDiffDocument(pairs, mode) {
     const runs = (mode === "full" ? operations : getSnippetPairOperations(pair, operations)).map((operation) => ({ ...operation, section: pair.section }));
     if (mode === "full") {
       const changed = runs.some((run) => run.type !== "equal");
-      blocks.push(`<div class="${changed ? "blai-diff-full-modified" : "blai-diff-full-normal"}">${renderDiffOperations(runs)}</div>`);
+      blocks.push(`<div class="${changed ? "blai-diff-full-modified" : "blai-diff-full-normal"}">${renderDiffOperations(runs, pair.aiSources)}</div>`);
       continue;
     }
     const displayText = runs.map((run) => run.text).join("");
@@ -431,7 +446,7 @@ function renderDiffDocument(pairs, mode) {
         runIndex++;
       }
       if (parts.some((part) => part.type !== "equal" && (pair.section !== "manual" || part.text.trim()))) {
-        blocks.push(`<div class="blai-diff-snippet">${renderDiffOperations(parts)}</div>`);
+        blocks.push(`<div class="blai-diff-snippet">${renderDiffOperations(parts, pair.aiSources)}</div>`);
       }
     }
   }

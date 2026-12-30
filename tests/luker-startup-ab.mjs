@@ -98,6 +98,16 @@ try{
  assert.match(await summary.innerText(),/全文巡检完成[\s\S]*常规改写 1 句 · 语义补改 2 句/);
  assert.equal(await content.locator('details').count(),0);
  assert.equal(await content.locator('.blai-diff-snippet').count(),3);
+ const headings=content.locator('.blai-diff-origins:visible');
+ const toggleRules=async()=>{
+  await warm.locator('#blai-diff-menu-toggle').click();
+  await warm.locator('#blai-diff-related-mode-toggle').click();
+ };
+ assert.equal(await headings.count(),0);
+ await toggleRules();
+ assert.deepEqual(await headings.allTextContents(),['常规命中速度修饰','语义补改记忆收纳','语义补改记忆收纳']);
+ await toggleRules();
+ assert.equal(await headings.count(),0);
  assert.equal(await content.locator('del[data-blai-source="2"]').innerText(),'多余旁白。');
  await content.locator('[data-blai-source="0"]').first().click();
  assert.match(await warm.locator('#blai-diff-related-body').innerText(),/常规命中 · 速度修饰/);
@@ -105,8 +115,8 @@ try{
  await warm.locator('#blai-diff-related-close').click();
  await warm.locator('#blai-diff-mode-toggle').click();
  await content.locator('.blai-diff-full-text').waitFor();
- await warm.locator('#blai-diff-menu-toggle').click();
- await warm.locator('#blai-diff-related-mode-toggle').click();
+ await toggleRules();
+ assert.equal(await headings.count(),3);
  await content.locator('[data-blai-source="1"]').first().press('Enter');
  assert.match(await warm.locator('#blai-diff-related-body').innerText(),/语义补改 · 记忆收纳/);
  await warm.locator('#blai-diff-related-close').click();

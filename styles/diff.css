@@ -349,6 +349,30 @@
     margin-bottom: 12px;
 }
 .blai-diff-summary strong { color: var(--text-main); }
+.blai-diff-origins { display: none; }
+.blai-diff-related-mode .blai-diff-origins {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin-bottom: 5px;
+    font-size: calc(13px * var(--blai-ui-font-scale, 1));
+    line-height: 1.55;
+    color: color-mix(in srgb, var(--text-main) 50%, var(--text-secondary));
+    white-space: normal;
+    overflow-wrap: anywhere;
+    user-select: none;
+}
+.blai-diff-full-modified .blai-diff-origins:not(:first-child) { margin-top: 10px; }
+.blai-diff-origins b {
+    display: inline-block;
+    margin-right: 8px;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: color-mix(in srgb, currentColor 10%, transparent);
+    white-space: nowrap;
+}
+.blai-origin-rules { color: var(--blai-diff-source-ai-color); }
+.blai-origin-semantic { color: color-mix(in srgb, var(--text-main) 52%, #D78625); }
 .blai-source-detail {
     overflow-wrap: anywhere;
     font-size: calc(14px * var(--blai-ui-font-scale, 1));

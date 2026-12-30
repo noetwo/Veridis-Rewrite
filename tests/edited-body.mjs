@@ -256,7 +256,7 @@ test('Difference shows the actual rule names and guarded AI ranges across reload
         ['她把事实收进小抽屉。', '她记住了。', [], ['<记忆>']],
     ]);
     const html = renderAiDiff(meta);
-    assert.match(html, /常规命中 · Fixture \/ 语义补改 · &lt;记忆&gt;/);
+    assert.match(html, /常规命中 · Fixture \/ 语义参与 · &lt;记忆&gt;/);
     assert.match(html, /data-blai-source="1" title="语义补改 · &lt;记忆&gt;"/);
     assert.doesNotMatch(html, /<记忆>|改名后|灯亮了|去掉比喻|<details|改后　/);
     assert.equal(meta.aiRun.mode, 'hybrid');
@@ -276,6 +276,32 @@ test('Difference shows the actual rule names and guarded AI ranges across reload
     assert.equal(renderAiDiff(h.meta()), html);
     assert.deepEqual(h.meta().aiRun, meta.aiRun);
     h.assertUntouched();
+});
+
+for (const mode of ['snippet', 'full']) test('AI headings use saved rules once per changed sentence in ' + mode, () => {
+    const edits = [
+        ['风极其轻，极其柔。', '风轻，柔。', ['程度副词', '修饰'], []],
+        ['纯赘述。', '', [], ['空景']],
+        ['他慢慢想起了。', '他记起了。', ['速度'], ['<记忆>']],
+    ];
+    let originalMes = '', aiMes = '';
+    const aiSources = edits.map(([before, after, rules, semantic]) => {
+        const start = originalMes.length, newStart = aiMes.length;
+        originalMes += before;
+        aiMes += after;
+        return { start, end: originalMes.length, newStart, newEnd: aiMes.length, rules, semantic };
+    });
+    const html = renderAiDiff({ originalMes, aiMes, aiSources }, mode);
+    assert.equal(html.match(/class="blai-diff-origins"/g).length, 3);
+    assert.match(html, /常规命中<\/b>程度副词、修饰/);
+    assert.match(html, /语义补改<\/b>空景/);
+    assert.match(html, /常规命中<\/b>速度.*语义参与<\/b>&lt;记忆&gt;/);
+    assert.doesNotMatch(html, /<记忆>/);
+    const legacy = renderAiDiff({ originalMes, aiMes }, mode);
+    assert.match(legacy, /来源未记录/);
+    assert.doesNotMatch(legacy, /常规命中|语义补改/);
+    const other = ['program','manual'].map(section => ({ section, oldText: originalMes, newText: aiMes, aiSources }));
+    assert.doesNotMatch(renderDiffDocument(other, mode).join(''), /blai-diff-origins/);
 });
 
 test('AI source ranges skip unchanged targets and account for whole target deletion', () => {
@@ -300,6 +326,7 @@ for (const mode of ['full', 'snippet']) test('recorded AI edits stay on the corr
     assert.match(html, /data-blai-source="0"/);
     assert.doesNotMatch(html, /secret|<details/);
     const invalid = renderAiDiff({ originalMes, aiMes, aiSources: [{ ...source, newStart: -1 }] }, mode);
+    assert.match(invalid, /来源无法核对/);
     assert.doesNotMatch(invalid, /data-blai-source|secret/);
 });
 
