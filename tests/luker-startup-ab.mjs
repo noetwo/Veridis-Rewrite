@@ -81,12 +81,13 @@ try{
   window.calls=0;
   Object.assign(settings.aiRewrite,{apiKey:'fixture',baseUrl:'https://fixture.invalid',model:'stub',semanticMode:'full',xmlScopeTag:'content'});
   settings.rules=[{name:'动作',subRules:[{remark:'速度修饰',mode:'text',rewriteMode:'ai',targets:['慢条斯理'],aiPromptTemplate:'去掉修饰'}]}];
-  const original='<content>他慢条斯理地转动钥匙。她把事实收进小抽屉。灯亮了。</content>';
+  const original='<content>他慢条斯理地转动钥匙。她把事实收进小抽屉。多余旁白。「别动！」灯亮了。</content>';
   host.chat.push({mes:original,is_user:false,swipe_id:1,swipes:['另一条回复',original],extra:{}});
   document.getElementById('chat').innerHTML='<div class="mes" mesid="0"><div class="mes_text"></div><div class="mes_buttons"></div></div>';
   window.TavernHelper.generateRaw=async()=>{
    window.calls++;
-   return JSON.stringify({'hit-1':'他转动钥匙。',s2:{ruleId:'example-memory',text:'她记住了。'}});
+   const deletion={ruleId:'example-memory',text:''};
+   return JSON.stringify({'hit-1':'他转动钥匙。',s2:{ruleId:'example-memory',text:'她记住了。'},s3:deletion,s4:deletion});
   };
   await host.eventSource.emit('CHAT_CHANGED','fixture');
   document.querySelector('#chat .blai-diff-btn-top').click();
@@ -94,9 +95,10 @@ try{
  await warm.locator('#blai-diff-ai-rewrite').click();
  const content=warm.locator('#blai-diff-modal-content');
  const summary=content.locator('.blai-diff-summary');
- assert.match(await summary.innerText(),/全文巡检完成[\s\S]*常规改写 1 句 · 语义补改 1 句/);
+ assert.match(await summary.innerText(),/全文巡检完成[\s\S]*常规改写 1 句 · 语义补改 2 句/);
  assert.equal(await content.locator('details').count(),0);
- assert.equal(await content.locator('.blai-diff-snippet').count(),2);
+ assert.equal(await content.locator('.blai-diff-snippet').count(),3);
+ assert.equal(await content.locator('del[data-blai-source="2"]').innerText(),'多余旁白。');
  await content.locator('[data-blai-source="0"]').first().click();
  assert.match(await warm.locator('#blai-diff-related-body').innerText(),/常规命中 · 速度修饰/);
  assert.ok(await warm.locator('#blai-fragment-restore').isVisible());
@@ -110,12 +112,13 @@ try{
  await warm.locator('#blai-diff-related-close').click();
  await warm.locator('#blai-diff-revert-toggle').click();
  await content.getByText(/已撤回净化/).waitFor();
+ assert.match(await warm.evaluate(()=>host.chat[0].mes),/多余旁白。「别动！」/);
  await warm.locator('#blai-diff-revert-toggle').click();
  await summary.waitFor();
- assert.deepEqual(await warm.evaluate(()=>[calls,...host.chat[0].swipes]),[1,'另一条回复','<content>他转动钥匙。她记住了。灯亮了。</content>']);
+ assert.deepEqual(await warm.evaluate(()=>[calls,...host.chat[0].swipes]),[1,'另一条回复','<content>他转动钥匙。她记住了。「别动！」灯亮了。</content>']);
  assert.deepEqual(warmErrors,[]);
  await warm.close();
- console.log('PASS four-hour cache upgrade, one generation, recorded sources, fragment controls, undo, restore and Swipe isolation');
+ console.log('PASS four-hour cache upgrade, one generation, recorded deletion, dialogue protection, fragment controls, undo, restore and Swipe isolation');
  for(const version of Object.keys(roots)){
   const context=await browser.newContext({viewport:{width:360,height:744},isMobile:true,hasTouch:true});
   await context.route('https://**/*',route=>route.fulfill({contentType:'application/json',body:JSON.stringify({version:'3.5',update_note:'fixture',object:{sha:'46182c691688360ee698f3d9d44b46fbfb057d64'}})}));

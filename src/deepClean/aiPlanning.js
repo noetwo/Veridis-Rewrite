@@ -67,7 +67,7 @@ function buildRequestItem(context, itemIndex) {
     }
     if (!rewriteItems.length) return null;
     return { itemIndex, requestSource: effectiveSource, xmlScopeTag: aiSettings.xmlScopeTag, rewriteItems,
-        ...(inspection ? { semanticRules: getActiveSemanticRules(context.input.preset.semanticRules) } : {}),
+        ...(inspection ? { semanticRules: getActiveSemanticRules(context.input.preset.semanticRules), editable: scope.editable } : {}),
         sourceSegments: scope.segments };
 }
 

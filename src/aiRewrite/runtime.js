@@ -95,7 +95,7 @@ function finish({ task, accepted, error }) {
     const notices = [];
     if (task.skippedOversized) notices.push(task.skippedOversized + ' 处超出正文或请求长度上限，已跳过');
     if (task.rejectedPatches) notices.push('忽略无效返回 ' + task.rejectedPatches + ' 处');
-    if (task.overLimit) notices.push('补改超限，已保留 ' + task.overLimit + ' 处原文');
+    if (task.protectedDialogue) notices.push('已保留含对白的原文 ' + task.protectedDialogue + ' 处');
     if (accepted) task.aiRun = {
         mode: task.inspected ? task.aiSettings.semanticMode : task.aiSettings.semanticRules?.length ? 'skipped' : 'precise',
         partial: !!task.skippedOversized,
@@ -115,6 +115,11 @@ function finish({ task, accepted, error }) {
     }
     if (accepted) {
         const result = applyAcceptedRewrites(task, accepted);
+        if (result.reason === 'empty-body') {
+            notices.push('改写会删空正文，已保留原文');
+            report();
+            return { status: 'no-change', applyResult: result };
+        }
         if (result.rejectedCount) {
             notices.push('已保留受保护或有回抄风险的内容');
             report(result.aiSources);

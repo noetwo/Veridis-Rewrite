@@ -243,7 +243,7 @@
                                             <option value="hybrid">混合模式 · 命中 AI 规则时巡检</option>
                                             <option value="full">全文巡检 · 零命中也检查正文</option>
                                         </select>
-                                        <small>巡检把本条回复允许发送的正文交给模型，长文可能分批。每条回复最多额外补改 8 句，超过时保留常规改写。清单没有有效规则时沿用精准模式。</small>
+                                        <small>巡检只发送允许处理的正文，长文可能分批。语义补改不限句数，可删除整句赘述，保留对白和保护区，禁止删空正文。清单没有有效规则时沿用精准模式。</small>
                                         <label class="blai-ai-control">巡检补充要求（全局）
                                             <textarea id="blai-ai-semantic-prompt" class="blai-textarea" rows="3" placeholder="可选，补充文风和保留要求，无需占位符"></textarea>
                                         </label>

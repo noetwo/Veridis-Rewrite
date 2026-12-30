@@ -171,3 +171,8 @@ export function analyzeAiScope(source, settings, aiSettings, { streaming = false
 export function isEditableRange(scope, start, end) {
     return scope.editable.some(range => start >= range.start && end <= range.end);
 }
+
+export function hasEditableBody(text, settings, aiSettings) {
+    return analyzeAiScope(text, settings, aiSettings).editable.some(({ start, end }) =>
+        /[\p{L}\p{N}\p{So}]/u.test(text.slice(start, end)));
+}

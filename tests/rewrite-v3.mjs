@@ -425,6 +425,7 @@ function inspect(mode = 'full', response = '{}') {
 
 const memory = '她把他不喝咖啡这件事收进脑中的小抽屉。';
 const patch = { ruleId: 'sem-1', text: '她记住了他不喝咖啡。' };
+const removeSentence = { ruleId: 'sem-1', text: '' };
 const manual = () => runAiRewriteForMessageNow(0, { manual: true });
 
 for (const [mode, input, reply, title, detail] of [
@@ -551,19 +552,22 @@ test('semantic responses keep valid required items and reject unknown, disabled 
     const parse = obj => parseSemanticResponse(JSON.stringify(obj), items, settings.semanticRules);
     assert.throws(() => parse({ s2: patch }), /未返回/);
     assert.throws(() => parse({ 'hit-1': null }), /格式/);
-    for (const value of ['wrong', { ...patch, ruleId: 'other' }, { ...patch, text: '</content>' }, { ...patch, text: '  ' }]) {
+    for (const value of ['wrong', '', null, { text: '' }, { ...removeSentence, ruleId: 'other' }, { ...patch, text: '</content>' },
+        { ...patch, text: '  ' }, { ...patch, text: '\u200b' }, { ...patch, text: '\ufe0f' }]) {
         const result = parse({ 'hit-1': '', s2: value, s3: patch });
         assert.deepEqual([...result.accepted], [['hit-1', '']]);
         assert.equal(result.rejectedCount, 2);
     }
     assert.deepEqual([...parse({ 'hit-1': patch }).sources], [['hit-1', ['记忆比喻']]]);
+    assert.deepEqual([...parse({ 'hit-1': '留下。', s2: removeSentence }).accepted], [['hit-1', '留下。'], ['s2', '']]);
+    assert.deepEqual([...parse({ 'hit-1': ' \u200b', s2: removeSentence }).accepted], [['s2', '']]);
     assert.throws(() => parseSemanticResponse('{"hit-1":"A","hit-1":""}', items, []), /重复/);
     assert.throws(() => validateAiRewriteResponse('{"a":"A","\\u0061":""}', new Map([['a', {}]])), /重复/);
     const text = '他说：“{}”，又写了 "a": 的示例。';
     assert.equal(validateAiRewriteResponse(JSON.stringify({ a: text }), new Map([['a', {}]])).get('a'), text);
 });
 
-test('windows have distinct ids, one shared patch budget, and never resend the rewritten text', async () => {
+test('windows keep every valid patch beyond eight and never resend the rewritten text', async () => {
     inspect('full', prompt => {
         const entries = [...prompt.matchAll(/<s id="([^"]+)">/g)].map(m => [m[1], patch]);
         if (prompt.includes('id="hit-1"')) entries.push(['hit-1', '明亮。']);
@@ -576,8 +580,119 @@ test('windows have distinct ids, one shared patch budget, and never resend the r
     assert.equal(prompts.length, 3);
     assert.equal(new Set(prompts.flatMap(p => [...p.matchAll(/<s id="([^"]+)">/g)].map(m => m[1]))).size, 9);
     assert.ok(prompts.every(p => !p.includes(patch.text)));
-    assert.equal(chat[0].mes, '<content>明亮。' + body + '</content>');
+    assert.equal(chat[0].mes, '<content>明亮。' + patch.text.repeat(9) + '</content>');
+    assert.equal(getMessageDiffMeta(chat[0]).aiSources.length, 10);
     assert.equal(saves.length, 1);
+});
+
+test('one response can delete nine optional sentences while invalid deletions are skipped individually', async () => {
+    const changes = Object.fromEntries(Array.from({ length: 9 }, (_, i) => ['s' + (i + 1), removeSentence]));
+    inspect('full', JSON.stringify({ ...changes, s10: { ruleId: 'other', text: '' }, s11: '', s12: { ...patch, text: ' ' } }));
+    chat.push({ is_user: false, mes: '<content>' + '赘述。'.repeat(9) + '保留。保留。保留。</content>' });
+    await manual();
+    assert.equal(prompts.length, 1);
+    assert.equal(chat[0].mes, '<content>保留。保留。保留。</content>');
+    assert.equal(getMessageDiffMeta(chat[0]).aiSources.length, 9);
+});
+
+test('automatic inspection can delete narration and keeps provenance without changing saved style', async () => {
+    inspect('hybrid', JSON.stringify({ 'hit-1': '清晰。', s2: removeSentence, s3: removeSentence }));
+    const style = '保留语气。按原文事实改写。';
+    settings.aiRewrite.semanticPromptTemplate = style;
+    const msg = start('<content>极其清晰。赘述。她说：「别动！」</content>');
+    await finish(msg.mes);
+    assert.equal(msg.mes, '<content>清晰。她说：「别动！」</content>');
+    assert.equal(prompts.length, 1);
+    assert.ok(prompts[0].includes(style));
+    assert.match(prompts[0], /"text":""/);
+    assert.doesNotMatch(prompts[0], /最多补改|完整非空/);
+    assert.equal(settings.aiRewrite.semanticPromptTemplate, style);
+    const { aiSources, originalMes } = getMessageDiffMeta(msg);
+    assert.equal(aiSources.length, 2);
+    assert.deepEqual(aiSources[1].semantic, ['记忆比喻']);
+    assert.equal(originalMes.slice(aiSources[1].start, aiSources[1].end), '赘述。');
+    assert.equal(aiSources[1].newStart, aiSources[1].newEnd);
+    assert.equal(saves.length, 1);
+});
+
+test('inspection preserves speech in mixed sentences and still permits trimming the narration', async () => {
+    inspect('full', JSON.stringify({ 'hit-1': '', s2: { ...patch, text: '她说。' },
+        s3: { ...patch, text: '他说：“走吧。”' }, s4: removeSentence }));
+    chat.push({ is_user: false, mes: '<content>她极其认真地说：「停！」她说："Wait!"他淡淡地说：“走吧。”赘述。</content>' });
+    await manual();
+    assert.equal(chat[0].mes, '<content>她极其认真地说：「停！」她说："Wait!"他说：“走吧。”</content>');
+    assert.equal(getMessageDiffMeta(chat[0]).aiSources.length, 2);
+});
+
+test('regular hits may edit targeted dialogue, while narration hits cannot drop speech', async () => {
+    inspect('hybrid', JSON.stringify({ 'hit-1': '她说：“清楚。”', 'hit-2': '他说。', s3: removeSentence }));
+    chat.push({ is_user: false, mes: '<content>她说：“极其清楚。”他极其认真地说：“别走。”赘述。</content>' });
+    await manual();
+    assert.equal(chat[0].mes, '<content>她说：“清楚。”他极其认真地说：“别走。”</content>');
+});
+
+test('an empty window is allowed but deleting every body across windows is blocked', async () => {
+    const long = '甲'.repeat(600) + '。';
+    const hidden = '<!--注释--><UpdateVariable>变量</UpdateVariable>\u0060代码\u0060<think>隐私</think>';
+    const original = '标题<content> ' + long + hidden + '</content><content>\n' + long + ' </content>尾注';
+    settings.scopeTags = [{ startTag: '<think>', endTag: '</think>', enabled: true }];
+    settings.aiRewrite.maxContextChars = 1000;
+    chat.push({ is_user: false, mes: original });
+    inspect('full', prompt => JSON.stringify({ [prompt.match(/<s id="([^"]+)"/)[1]]: removeSentence }));
+    await manual();
+    assert.equal(prompts.length, 2);
+    assert.equal(chat[0].mes, original);
+    assert.equal(saves.length, 0);
+    inspect('full', prompt => prompt.includes('<s id="s1"') ? JSON.stringify({ s1: removeSentence }) : '{}');
+    await manual();
+    assert.equal(prompts.length, 4);
+    assert.equal(chat[0].mes, original.replace(long, ''));
+    assert.equal(saves.length, 1);
+});
+
+test('dialogue protection crosses windows and ignores stray quotes inside hidden text', async () => {
+    const speech = '“第一行。\n' + '乙'.repeat(650) + '。\n' + '丙'.repeat(650) + '。\n最后一行。”';
+    const kept = '<content><!--「-->' + speech + '<UpdateVariable>“</UpdateVariable>';
+    chat.push({ is_user: false, mes: kept + "don't。赘述。</content>" });
+    settings.aiRewrite.maxContextChars = 1000;
+    inspect('full', p => JSON.stringify(Object.fromEntries([...p.matchAll(/<s id="([^"]+)"/g)].map(m => [m[1], removeSentence]))));
+    await manual();
+    assert.ok(prompts.length >= 2);
+    assert.equal(chat[0].mes, kept + '</content>');
+});
+
+test('mandatory and optional deletions cannot jointly erase an automatic reply', async () => {
+    inspect('hybrid', JSON.stringify({ 'hit-1': '', s2: removeSentence }));
+    const original = '<content>极其多余。赘述。</content><UpdateVariable>状态</UpdateVariable>';
+    const msg = start(original);
+    await finish(msg.mes);
+    assert.equal(msg.mes, original);
+    assert.equal(prompts.length, 1);
+    assert.equal(saves.length, 0);
+});
+
+test('empty-body guard includes the final program stage and excludes text outside cleanse-inside', async () => {
+    settings.aiRewrite.xmlScopeTag = '';
+    settings.scopeTagMode = 'cleanse-inside';
+    settings.scopeTags = [{ startTag: '<story>', endTag: '</story>', enabled: true }];
+    settings.rules[0].subRules.push(rule('待删。', ''));
+    markRulesDataDirty();
+    const original = '标题<story>赘述。待删。</story>尾注';
+    chat.push({ is_user: false, mes: original });
+    inspect('full', JSON.stringify({ s1: removeSentence }));
+    const result = await manual();
+    assert.equal(result.applyResult.reason, 'empty-body');
+    assert.equal(chat[0].mes, original);
+    assert.equal(saves.length, 0);
+});
+
+test('only punctuation, zero-width space and protected content cannot stand in for the body', async () => {
+    const original = '<content>赘述。<!--秘密-->…\u200b</content>';
+    chat.push({ is_user: false, mes: original });
+    inspect('full', JSON.stringify({ s1: removeSentence }));
+    await manual();
+    assert.equal(chat[0].mes, original);
+    assert.equal(saves.length, 0);
 });
 
 test('a single oversized sentence is left intact while subsequent short sentences are inspected', async () => {

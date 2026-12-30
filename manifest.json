@@ -1,10 +1,10 @@
 {
     "display_name": "词汇映射",
     "loading_order": 110,
-    "js": "release/3.2.1-f6448707e2f4/index.js",
-    "css": "release/3.2.1-f6448707e2f4/style.css",
+    "js": "release/3.2.2-f0ffaded2b38/index.js",
+    "css": "release/3.2.2-f0ffaded2b38/style.css",
     "author": "Veridis",
-    "version": "3.2.1",
+    "version": "3.2.2",
     "description": "支持精准改写、可选语义巡检、提示词对比、整条撤回与批量净化。",
-    "update_note": "3.2.1 把语义规则移到首页，支持分组、搜索和排序。透视只展示一份差异，点击改动可查看本句来源。完成提示区分常规改写和语义补改。新版资源使用独立路径，更新后刷新页面即可加载。"
+    "update_note": "3.2.2 取消普通聊天和深度净化的语义补改句数上限，允许直接删除整句赘述。语义补改保留对白和保护区，整条回复的正文不能删空。更新后刷新页面即可加载。"
 }

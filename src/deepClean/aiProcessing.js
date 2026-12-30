@@ -1,6 +1,8 @@
 import { buildAiRewriteGenerateRawConfig, callTavernHelperGenerateRaw } from '../aiRewrite/generation.js';
 import { parseAiRewriteResponseObject, parseSemanticResponse, validateAiRewriteEntries } from '../aiRewrite/response.js';
-import { limitSemanticPatches } from '../aiRewrite/semantic.js';
+import { protectInspectionDialogue } from '../aiRewrite/semantic.js';
+import { hasEditableBody } from '../aiRewrite/scope.js';
+import { createDeepCleanMatcherSettings, getDeepCleanItemAiScopeSettings } from './scan.js';
 import { getPresetAiRewriteSettings } from '../presets/model.js';
 import { renderDeepCleanAiRequest } from './aiPlanning.js';
 
@@ -225,10 +227,15 @@ export async function executeDeepCleanAiRequests(run, { onProgress, shouldStop, 
     // All windows use the same Program coordinates. Apply once so length changes cannot shift later IDs.
     for (const item of inspections.values()) {
         const { itemIndex, requestSource, rewriteItems, accepted, sources, fallback } = item;
-        ignoredSemanticCount += limitSemanticPatches(rewriteItems, accepted, sources);
+        ignoredSemanticCount += protectInspectionDialogue(requestSource, item.editable, rewriteItems, accepted, sources);
         const aiCandidate = applyAcceptedItemRewrites(requestSource, item, accepted, fallback);
         if (aiCandidate === null) failedItemIndexes.add(itemIndex);
         else if (aiCandidate !== requestSource) {
+            if (!hasEditableBody(aiCandidate, createDeepCleanMatcherSettings(run.input),
+                getDeepCleanItemAiScopeSettings(run.input, run.contentItems[itemIndex]))) {
+                ignoredSemanticCount += accepted.size + fallback.length;
+                continue;
+            }
             if (accepted.size) aiProposedResults.push({ itemIndex, aiCandidate, semanticNames: [...new Set([...sources.values()].flat())] });
             else programProposedResults = replaceProgramCandidate(programProposedResults, itemIndex,
                 aiCandidate, run.contentItems[itemIndex].originalText);

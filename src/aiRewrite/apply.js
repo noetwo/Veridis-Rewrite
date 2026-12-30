@@ -2,7 +2,7 @@ import { getAppContext } from '../host/appContext.js';
 import { commitMessageStages, messageStagesEqual } from '../chat/commit.js';
 import { applyScopedCompiledReplacements } from '../rules/engine.js';
 import { getMessageDiffMeta } from '../diff/messageMeta.js';
-import { analyzeAiScope, isEditableRange } from './scope.js';
+import { analyzeAiScope, hasEditableBody, isEditableRange } from './scope.js';
 import { getOccurrenceProgramFallbackText, resolveRewriteTrackedRanges } from './matching.js';
 import { getTaskFreshnessIssue, resolveManualProgramTail } from './task.js';
 import { recordAiRewriteDebug } from './debug.js';
@@ -132,6 +132,11 @@ function applyRewritePlan(task, selectedReplacements, mode) {
     // Run only normal Program rules on the composition, never temporary streaming replacements.
     // Comment protection keeps comments away from AI only; Program rules may still edit or delete them.
     const programText = applyScopedCompiledReplacements(composition.text, task.programProcessors, task.settings);
+    if (mode === 'ai' && task.aiSettings.semanticRules?.length && aiSources?.length
+        && !hasEditableBody(programText, task.settings, task.aiSettings)) {
+        recordAiRewriteDebug('apply-skip', { reason: 'empty-body', index: task.index }, 'warn');
+        return { appliedCount: 0, reason: 'empty-body' };
+    }
     const desiredStage = {
         originalMes: originalText,
         aiMes: mode === 'ai' ? composition.text : null,

@@ -420,7 +420,7 @@ export function renderDeepCleanComplete(summary) {
         ['失败 Requests', summary.failedAiRequestCount],
         ['含 AI 失败的项目', summary.aiFailedOriginalItemCount],
         ['含超长跳过内容的项目', summary.oversizedAiItemCount],
-        ...(summary.ignoredSemanticCount ? [['忽略无效或超量补改', summary.ignoredSemanticCount]] : []),
+        ...(summary.ignoredSemanticCount ? [['已跳过无效或受保护的改动', summary.ignoredSemanticCount]] : []),
     ], 'is-ai')}
                     </section>
                 ` : ''}

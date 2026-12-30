@@ -674,7 +674,7 @@ test('Deep Clean reviews a single projected result, omits hidden data and leaves
     assert.equal(run.contentItems[0].originalText, originalText);
 });
 
-for (const count of [8, 9]) test(`Deep Clean combines ${count} optional edits over separate windows before checking the limit`, async t => {
+for (const count of [8, 9, 20]) test(`Deep Clean applies all ${count} optional edits across windows`, async t => {
     const text = '她慢条斯理地开门。' + ('甲'.repeat(215) + '。').repeat(count);
     const run = await inspectionRun(t, [text], { maxContextChars: 1000 });
     const { requests } = run.aiRequestPlan;
@@ -688,9 +688,35 @@ for (const count of [8, 9]) test(`Deep Clean combines ${count} optional edits ov
     const result = await executeDeepCleanAiRequests(run);
     assert.equal(calls, requests.length);
     assert.equal(result.aiProposedResults.length, 1);
-    assert.equal(result.ignoredSemanticCount, count > 8 ? count : 0);
-    const expected = count > 8 ? text.replace('慢条斯理地', '') : '她开门。' + '乙。'.repeat(count);
+    assert.equal(result.ignoredSemanticCount, 0);
+    const expected = '她开门。' + '乙。'.repeat(count);
     assert.equal(result.aiProposedResults[0].aiCandidate, '<content>' + expected + '</content>');
+});
+
+test('Deep Clean guards dialogue and the full editable body separately for each reply after all windows', async t => {
+    const long = '赘'.repeat(610) + '。';
+    const hidden = '<!--“注释-->`代码`<UpdateVariable>变量</UpdateVariable>';
+    const originalText = '标题<content>' + long + hidden + '</content><content>' + long + '</content>尾注';
+    const speech = '她说：「停下！」';
+    const run = await inspectionRun(t, [{ originalText }, long + hidden + speech + long, '编号甲。赘述。', '她慢条斯理地说：“走。”赘述。'],
+        { maxContextChars: 1000 });
+    const { requests } = run.aiRequestPlan;
+    assert.ok(requests.length >= 6);
+    let calls = 0;
+    globalThis.fetch = async () => {
+        const { rewriteItems } = requests[calls++].requestItems[0];
+        const reply = Object.fromEntries(rewriteItems.filter(item => !item.text.includes('编号甲'))
+            .map(item => [item.id, item.semantic ? { ruleId: 'mem', text: '' } : '']));
+        return jsonResponse({ choices: [{ message: { content: JSON.stringify(reply) } }] });
+    };
+    const result = await executeDeepCleanAiRequests(run);
+    assert.equal(calls, requests.length);
+    assert.deepEqual(result.aiFailedItemIndexes, []);
+    assert.equal(result.ignoredSemanticCount, 4);
+    assert.deepEqual(result.aiProposedResults, [hidden + speech, '编号甲乙丙。', '她慢条斯理地说：“走。”']
+        .map((body, index) => ({ itemIndex: index + 1, aiCandidate: '<content>' + body + '</content>', semanticNames: ['记忆比喻'] })));
+    assert.deepEqual(getDeepCleanReviewItemIndexes({ ...run, ...result }), [1, 2, 3]);
+    assert.equal(run.contentItems[0].originalText, originalText);
 });
 
 test('Deep Clean skips an oversized sentence and inspects both sides', async t => {

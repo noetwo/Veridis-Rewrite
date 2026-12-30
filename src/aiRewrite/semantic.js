@@ -1,5 +1,6 @@
 import { splitTextRangeIntoSentences } from '../text/sentences.js';
 import { defaultAiRewriteSettings } from '../settings/defaults.js';
+import { protectedRanges } from './boundaryDialogue.js';
 
 export function getActiveSemanticRules(rules) {
     const active = new Map();
@@ -75,15 +76,37 @@ export function groupSemanticItems(items, aiSettings, renderWindow) {
     return groups;
 }
 
-export const semanticPatchLimit = 8;
-
-// Count after all windows have returned. Keep every valid required rewrite.
-export function limitSemanticPatches(items, accepted, sources) {
-    const patches = items.filter(item => item.semantic && accepted.has(item.id));
-    if (patches.length <= semanticPatchLimit) return 0;
-    for (const { id } of patches) {
-        accepted.delete(id);
-        sources.delete(id);
+// Quotes can span lines and request windows. Mask hidden regions without moving offsets.
+export function protectInspectionDialogue(source, editable, items, accepted, sources) {
+    if (!accepted.size) return 0;
+    let visible = '';
+    for (const { start, end } of editable) {
+        visible += ' '.repeat(start - visible.length) + source.slice(start, end);
     }
-    return patches.length;
+    const quotes = protectedRanges(visible.replace(/([a-z0-9])'(?=[a-z0-9])/gi, '$1 '));
+    let first = 0, blocked = 0;
+    for (const { id, start, end, matches } of items) {
+        const text = accepted.get(id);
+        if (text === undefined) continue;
+        while (first < quotes.length && quotes[first].end <= start) first++;
+        let offset = 0;
+        for (let i = first; i < quotes.length && quotes[i].start < end; i++) {
+            const quote = quotes[i];
+            // Only a regular rule matching speech itself may reword it.
+            if (text.trim() && matches.some(match => {
+                const from = match.projectedStart ?? start + match.relativeStart;
+                return from < quote.end && (match.projectedEnd ?? from + match.matchedText.length) > quote.start;
+            })) continue;
+            const fragment = source.slice(Math.max(start, quote.start), Math.min(end, quote.end));
+            const index = text.indexOf(fragment, offset);
+            if (index < 0) {
+                accepted.delete(id);
+                sources.delete(id);
+                blocked++;
+                break;
+            }
+            offset = index + fragment.length;
+        }
+    }
+    return blocked;
 }

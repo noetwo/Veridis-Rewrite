@@ -103,12 +103,14 @@ export function parseSemanticResponse(rawText, items, semanticRules) {
         }
         const value = parsed[id];
         const structured = value && typeof value === 'object' && !Array.isArray(value)
-            && Object.keys(value).length === 2 && names.has(value.ruleId) && typeof value.text === 'string' && value.text.trim();
+            && Object.keys(value).length === 2 && names.has(value.ruleId) && typeof value.text === 'string';
         const text = structured ? value.text : value;
         if ((semantic && !structured) || typeof text !== 'string' || /<\s*(?:\/?\s*[\p{L}\p{N}_:]|!--)[^<>]*>/u.test(text)) {
             if (!semantic) throw new AiRewriteResponseFormatError('API 返回的必改目标格式错误 ' + id);
             continue;
         }
+        // Only a literal empty string requests deletion.
+        if (text && !/[^\s\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(text)) continue;
         rejectedCount--;
         if (semantic && text === item.text) continue;
         accepted.set(id, text);
