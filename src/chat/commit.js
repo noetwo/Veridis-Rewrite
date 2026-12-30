@@ -15,6 +15,7 @@ export function messageStagesEqual(left, right) {
     return left.originalMes === right.originalMes
         && left.programMes === right.programMes
         && left.aiMes === right.aiMes
+        && (left.aiSources === right.aiSources || JSON.stringify(left.aiSources) === JSON.stringify(right.aiSources))
         && left.reverted === right.reverted;
 }
 
@@ -41,7 +42,7 @@ export function commitMessageStages(target, stages, { atomic = false, immediate 
         }
         const metadataChanged = aiText === null
             ? writeMessageDiffProgram(msg, branchKey, originalText, programText)
-            : writeMessageDiffAiStage(msg, branchKey, originalText, aiText, programText);
+            : writeMessageDiffAiStage(msg, branchKey, originalText, aiText, programText, stages.aiSources);
         const changed = result.changed || metadataChanged;
         const pruned = maintainDiffRetention(false);
         if (changed || pruned) {

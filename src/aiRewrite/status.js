@@ -158,7 +158,8 @@ function formatAiRewriteProgress(task, current, total, attempt = 1, maxAttempts 
     if (safeAttempt > 1) {
         return `句子目标 ${sentenceTargetCount} 处 · 正在重试 ${safeAttempt - 1}/${safeMaxAttempts - 1} · 处理 ${safeCurrent}/${safeTotal}…`;
     }
-    return `句子目标 ${sentenceTargetCount} 处 · 正在处理 ${safeCurrent}/${safeTotal}…`;
+    const label = task?.aiSettings?.semanticRules?.length ? '巡检范围' : '句子目标';
+    return `${label} ${sentenceTargetCount} 处 · 正在处理 ${safeCurrent}/${safeTotal}…`;
 }
 
 export function notifyAiRewriteProgress(task, current, total, attempt = 1, maxAttempts = 1) {

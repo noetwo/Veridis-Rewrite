@@ -1,6 +1,6 @@
 /** On-demand Difference document presentation and shared Deep Clean text primitives; no message state. */
 import { splitTextRangeIntoSentences } from '../text/sentences.js';
-import { collectVariableUpdateRanges } from '../text/variableUpdates.js';
+import { collectVariableUpdateRanges, omitVariableUpdates } from '../text/variableUpdates.js';
 
 export function escapeHtml(value = '') {
     return String(value)
@@ -9,6 +9,28 @@ export function escapeHtml(value = '') {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
+}
+
+export function renderAiSources({ originalMes, aiMes, aiSources }) {
+    if (!Array.isArray(aiSources) || typeof aiMes !== 'string') return '';
+    const rows = [];
+    for (const source of aiSources) {
+        const { start, end, newStart, newEnd, rules, semantic } = source || {};
+        if (![start, end, newStart, newEnd].every(Number.isInteger)
+            || start < 0 || end <= start || end > originalMes.length
+            || newStart < 0 || newEnd < newStart || newEnd > aiMes.length) continue;
+        const labels = [];
+        for (const [label, names] of [['常规命中', rules], ['语义补改', semantic]]) {
+            if (!Array.isArray(names)) continue;
+            const text = names.filter(name => typeof name === 'string').join('、');
+            if (text) labels.push(label + ' · ' + escapeHtml(text));
+        }
+        if (!labels.length) continue;
+        const before = escapeHtml(omitVariableUpdates(originalMes.slice(start, end)));
+        const after = escapeHtml(omitVariableUpdates(aiMes.slice(newStart, newEnd)));
+        rows.push(`<li><strong>${labels.join(' / ')}</strong><br>原文　${before}<br>改后　${after || '（删除）'}</li>`);
+    }
+    return rows.length ? `<details class="blai-diff-snippet"><summary>AI 改写来源（${rows.length} 处）</summary><ol>${rows.join('')}</ol></details>` : '';
 }
 
 function pushDiffOperation(operations, type, text = '') {

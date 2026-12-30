@@ -7,7 +7,10 @@ import { extensionName, defaultSettings, defaultAiRewriteSettings } from '../src
 import { buildAiRewriteTaskCheck, runAiRewriteForMessageNow, cancelAiRewriteTask, resetAiRewriteRuntimeState } from '../src/aiRewrite/runtime.js';
 import { applyAcceptedRewrites, applyProgramFallbackRewrites } from '../src/aiRewrite/apply.js';
 import { resolveManualProgramTail } from '../src/aiRewrite/task.js';
-import { writeMessageDiffProgram, writeMessageDiffAiStage, getMessageDiffMeta, setMessageDiffReverted } from '../src/diff/messageMeta.js';
+import { writeMessageDiffProgram, writeMessageDiffAiStage, getMessageDiffMeta, setMessageDiffReverted, revertMessageDiffResult, restoreMessageDiffResult } from '../src/diff/messageMeta.js';
+import { renderAiSources } from '../src/diff/compare.js';
+import { captureFragmentEdit, applyFragmentEdit } from '../src/diff/fragmentEdit.js';
+import { getDiffComparisonForMessage } from '../src/diff/state.js';
 import { getMessageDiffBranchKey, setCurrentSwipeText } from '../src/chat/messageBranch.js';
 import { applyScopedCompiledReplacements } from '../src/rules/engine.js';
 import { getAiRewriteRuntimeLog, clearAiRewriteDebugLog } from '../src/aiRewrite/debug.js';
@@ -221,7 +224,60 @@ test('Program fallback on edited source preserves edits, dialogue, counts and ap
     assert.ok(h.msg.mes.includes('柜子')); assert.ok(!h.msg.mes.includes('桌面'));
     assert.ok(h.msg.mes.includes('“保留对白。”他拿起两个杯子。'));
     assert.equal(h.msg.mes.includes('—'), false);
+    assert.equal(h.meta().aiSources, undefined);
     h.assertUntouched();
+});
+
+test('Difference shows the actual rule names and guarded AI ranges across reload, edits and revert', async () => {
+    const original = '他极其认真，极其仔细。她把事实收进小抽屉。灯亮了。';
+    const h = harness('object', original);
+    h.settings.aiRewrite.semanticMode = 'hybrid';
+    h.settings.semanticRules = [{ id: 's', name: '<记忆>', instruction: '去掉比喻' }];
+    const response = {
+        'hit-1': { ruleId: 's', text: '他认真——仔细。' },
+        s2: { ruleId: 's', text: '她记住了。' },
+    };
+    globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({
+        choices: [{ message: { content: JSON.stringify(response) } }],
+    }) });
+    await runAiRewriteForMessageNow(1, { manual: true });
+    assert.equal(h.msg.mes, '他认真，仔细。她记住了。灯亮了。');
+    h.settings.rules[0].name = h.settings.semanticRules[0].name = '改名后';
+    const meta = getMessageDiffMeta(JSON.parse(JSON.stringify(h.msg)));
+    assert.deepEqual(meta.aiSources.map(s => [
+        meta.originalMes.slice(s.start, s.end), meta.aiMes.slice(s.newStart, s.newEnd), s.rules, s.semantic,
+    ]), [
+        ['他极其认真，极其仔细。', '他认真——仔细。', ['Fixture'], ['<记忆>']],
+        ['她把事实收进小抽屉。', '她记住了。', [], ['<记忆>']],
+    ]);
+    const html = renderAiSources(meta);
+    assert.match(html, /常规命中 · Fixture \/ 语义补改 · &lt;记忆&gt;/);
+    assert.match(html, /她把事实收进小抽屉。<br>改后　她记住了。/);
+    assert.doesNotMatch(html, /<记忆>|改名后|灯亮了|去掉比喻/);
+    const draft = captureFragmentEdit(h.chat, h.msg, 'program', {
+        oldStart: 3, oldEnd: 5, newStart: 3, newEnd: 4, deletedText: '——', insertedText: '，',
+    });
+    assert.equal(applyFragmentEdit(h.chat, draft, '而且'), true);
+    assert.equal(renderAiSources(h.meta()), html);
+    h.msg.mes += '手改。';
+    assert.equal(getDiffComparisonForMessage(1, 'manual').newText, h.msg.mes);
+    assert.equal(revertMessageDiffResult(h.msg), true);
+    assert.equal(h.msg.mes, original);
+    assert.equal(restoreMessageDiffResult(h.msg), true);
+    assert.match(h.msg.mes, /手改。$/);
+    assert.equal(renderAiSources(h.meta()), html);
+    h.assertUntouched();
+});
+
+test('AI source ranges skip unchanged targets and account for whole target deletion', () => {
+    const h = harness('main', '极其长。极其短。极其好。'), task = h.build();
+    const accepted = new Map(task.items.map((item, index) => [item.id, ['', item.text, '好。'][index]]));
+    assert.equal(applyAcceptedRewrites(task, accepted).appliedCount, 2);
+    const html = renderAiSources(h.meta());
+    assert.match(html, /极其长。<br>改后　（删除）/);
+    assert.match(html, /极其好。<br>改后　好。/);
+    assert.doesNotMatch(html, /极其短。/);
+    assert.equal(renderAiSources({ ...h.meta(), aiSources: undefined }), '');
 });
 
 test('full manual request, valid model response, rebase and native atomic writeback succeed together', async () => {

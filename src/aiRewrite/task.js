@@ -11,6 +11,8 @@ import { collectAiMatches, buildRewriteItems, countMatchedAiRules } from './matc
 import { recordAiRewriteDebug } from './debug.js';
 import { getAiRewriteTransport, getTavernHelperGenerationApi } from './generation.js';
 import { parseAiRequestOptions } from './requestOptions.js';
+import { getVariableUpdateTail } from '../text/variableUpdates.js';
+import { buildSemanticItems, getChatSemanticRules } from './semantic.js';
 
 // Owns settings access/snapshots, configuration and message-id checks, task identity,
 // automatic generation/finalization validation, and task freshness predicates.
@@ -73,6 +75,7 @@ export function snapshotAiRewriteTaskSettings(settings, aiSettings) {
             xmlScopeTag: aiSettings?.xmlScopeTag,
             protectXmlComments: aiSettings?.protectXmlComments,
             promptTemplate: aiSettings?.promptTemplate,
+            semanticPromptTemplate: aiSettings?.semanticPromptTemplate,
         },
     };
 }
@@ -100,6 +103,8 @@ export function getTaskFreshnessIssue(task) {
     }
     if (typeof msg.mes !== 'string') return 'message-text-missing';
     if (!task.automatic && msg.mes !== task.claimedMessageText) return 'message-text-changed';
+    if (task.automatic && task.aiSettings?.semanticRules?.length
+        && getVariableUpdateTail(msg.mes, task.claimedMessageText) === null) return 'message-text-changed';
     return '';
 }
 
@@ -182,6 +187,7 @@ export function buildAiRewriteTaskCheck(payload, options = {}) {
         session = bound.session;
     } else if (!options.manual) return skip('缺少生成事务身份');
 
+    const semanticRules = getChatSemanticRules(settings);
     const previous = getMessageDiffMeta(msg, branchKey);
     const currentText = msg.mes;
     const rebaseFromCurrentText = !automatic && previous !== null && resolveManualProgramTail(currentText, previous) === null;
@@ -200,22 +206,27 @@ export function buildAiRewriteTaskCheck(payload, options = {}) {
     if (!scope.segments.length) return skip('未找到完整 ' + tagNames.map(t => '<'+t+'>...</'+t+'>').join(' 或 '));
     const compiledMatchers = getCompiledRules(settings).aiMatchers;
     const matches = collectAiMatches(source, settings, ai, { scope, compiledMatchers });
-    if (!matches.length) return skip(wholeMessage ? '整条消息内未命中 AI 改写规则'
+    if (!matches.length && !(semanticRules.length && ai.semanticMode === 'full')) return skip(wholeMessage ? '整条消息内未命中 AI 改写规则'
         : tagNames.map(t => '<'+t+'>').join('、') + ' 内未命中 AI 改写规则');
-    const items = buildRewriteItems(source, matches, settings, ai, { scope, includeProgramFallback: !automatic });
+    const targets = buildRewriteItems(source, matches, settings, ai, { scope, includeProgramFallback: !automatic });
+    const items = semanticRules.length ? buildSemanticItems(source, scope, targets) : targets;
     if (!items.length) return skip('命中内容没有可改写句子');
     const task = {
         ...snapshotAiRewriteTaskSettings(settings, ai),
+        ruleNames: new Map(matches.map(m => [m.ruleIndex + ':' + m.subRuleIndex, m.ruleLabel])),
+        semanticSources: new Map(),
         index, messageRef: msg, branchKey, chatId, automatic,
         originalText: source, snapshotText: source, scope, items, rawAiMatchCount: matches.length,
         matchedAiRuleCount: countMatchedAiRules(matches), claimedMessageText: currentText,
         claimedMeta: previous, rebaseFromCurrentText, generationId: session?.generationId || '',
         scheduleSource: automatic ? payload.source : 'manual',
     };
+    if (semanticRules.length) task.aiSettings.semanticRules = semanticRules;
     if (session) session.contentIdentity = { branchKey };
     recordAiRewriteDebug('task-ready', {
         index, branchKey, generationId: task.generationId, segmentCount: scope.segments.length,
         rawAiMatchCount: matches.length, sentenceTargetCount: items.length, sourceLength: source.length,
+        mode: semanticRules.length ? ai.semanticMode : 'precise', semanticRuleCount: semanticRules.length,
         source: rebaseFromCurrentText ? 'edited-current' : (!automatic && previous ? 'retained-original' : 'host-original'),
     });
     const issue = getAiConfigIssue(task.aiSettings);

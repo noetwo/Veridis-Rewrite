@@ -31,6 +31,7 @@ export function getMessageDiffMeta(msg, branchKey = getMessageDiffBranchKey(msg)
     return isCanonical(entry) ? {
         originalMes: entry.originalMes,
         aiMes: entry.aiMes,
+        ...(Array.isArray(entry.aiSources) ? { aiSources: entry.aiSources } : {}),
         programMes: entry.programMes,
         reverted: entry.reverted,
         ...(entry.reverted && typeof entry.restoreMes === 'string' ? { restoreMes: entry.restoreMes } : {}),
@@ -42,7 +43,8 @@ function writeBranchMeta(msg, branchKey, next) {
     if (!isCanonical(next)) throw new TypeError('Difference requires canonical stage texts and revert state');
     const previous = getMessageDiffMeta(msg, branchKey);
     const clearsMessageProtection = !next.reverted && isProtectionOnly(msg[branchMetaKey]?.[messageProtectionKey]);
-    if (!clearsMessageProtection && previous && Object.keys(next).every(key => previous[key] === next[key])) return false;
+    if (!clearsMessageProtection && previous && Object.keys(previous).length === Object.keys(next).length
+        && Object.keys(next).every(key => previous[key] === next[key])) return false;
     if (!isObject(msg[branchMetaKey])) msg[branchMetaKey] = {};
     msg[branchMetaKey][branchKey] = next;
     // Explicit recleanse releases the legacy message-wide choice after a successful commit.
@@ -54,8 +56,10 @@ export function writeMessageDiffProgram(msg, branchKey, originalMes, programMes)
     return writeBranchMeta(msg, branchKey, { originalMes, aiMes: null, programMes, reverted: false });
 }
 
-export function writeMessageDiffAiStage(msg, branchKey, originalMes, aiMes, programMes) {
-    return writeBranchMeta(msg, branchKey, { originalMes, aiMes, programMes, reverted: false });
+export function writeMessageDiffAiStage(msg, branchKey, originalMes, aiMes, programMes, aiSources) {
+    return writeBranchMeta(msg, branchKey, {
+        originalMes, aiMes, programMes, reverted: false, ...(aiSources?.length ? { aiSources } : {}),
+    });
 }
 
 export function setMessageDiffReverted(msg, reverted, branchKey = getMessageDiffBranchKey(msg), previousText) {

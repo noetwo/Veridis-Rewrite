@@ -9,7 +9,9 @@ import { streamingRuntimeState } from '../src/host/streamingState.js';
 import { extensionName, defaultSettings } from '../src/settings/defaults.js';
 import { markRulesDataDirty } from '../src/rules/state.js';
 import { compileProcessors, countScopedProcessorMatches, applyScopedCompiledReplacements } from '../src/rules/engine.js';
-import { getMessageDiffMeta } from '../src/diff/messageMeta.js';
+import { getMessageDiffMeta, writeMessageDiffAiStage } from '../src/diff/messageMeta.js';
+import { parseSemanticResponse, validateAiRewriteResponse } from '../src/aiRewrite/response.js';
+import { buildAiRewriteTaskCheck } from '../src/aiRewrite/task.js';
 import { buildRewriteItems, collectAiMatches, collectAiXmlScopeSegments } from '../src/aiRewrite/matching.js';
 import { resetAiRewriteRuntimeState, runAiRewriteForMessageNow } from '../src/aiRewrite/runtime.js';
 
@@ -408,4 +410,183 @@ test('diagnostics batch storage writes and cancel the queued flush on clear', t 
     t.mock.timers.tick(200);
     assert.equal(writes.length,2);
     assert.deepEqual(getAiRewriteRuntimeLog(),[]);
+});
+
+function inspect(mode = 'full', response = '{}') {
+    settings.semanticRules = [{ id: 'sem-1', name: '记忆比喻', instruction: '去掉记忆收纳比喻', enabled: true }];
+    Object.assign(settings.aiRewrite, { semanticMode: mode, promptTemplate: '旧协议只许返回所有目标',
+        semanticPromptTemplate: '保持文风简洁' });
+    globalThis.TavernHelper.generateRaw = async config => {
+        const prompt = config.ordered_prompts[0].content;
+        prompts.push(prompt);
+        return typeof response === 'function' ? response(prompt) : response;
+    };
+}
+
+const memory = '她把他不喝咖啡这件事收进脑中的小抽屉。';
+const patch = { ruleId: 'sem-1', text: '她记住了他不喝咖啡。' };
+const manual = () => runAiRewriteForMessageNow(0, { manual: true });
+
+for (const mode of ['precise', 'hybrid', 'full']) {
+    test(mode + ': only full inspects zero AI hits, including program-only messages', async () => {
+        inspect(mode, JSON.stringify({ s1: patch }));
+        const msg = start('<content>' + memory + '普通。</content>');
+        await finish(msg.mes);
+        assert.equal(prompts.length, mode === 'full' ? 1 : 0);
+        assert.equal(msg.mes, '<content>' + (mode === 'full' ? patch.text : memory) + '已处理。</content>');
+    });
+}
+
+for (const mode of ['hybrid', 'full']) test(mode + ': one final request owns early and late bodies once', async () => {
+    inspect(mode, JSON.stringify({ 'hit-1': '清晰。', s2: patch }));
+    const msg = start('<content>极其清晰。</content>');
+    await proc.onProgressStreaming(0, msg.mes, false);
+    await delay(10);
+    assert.equal(prompts.length, 0);
+    await finish(msg.mes + '<content>' + memory + '路灯亮了。</content>');
+    emit('GENERATION_ENDED', chat.length);
+    await delay(10);
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0], /保持文风简洁/);
+    assert.match(prompts[0], /<s id="s2">她把/);
+    assert.doesNotMatch(prompts[0], /旧协议|键必须恰好/);
+    assert.equal(msg.mes, '<content>清晰。</content><content>' + patch.text + '路灯亮了。</content>');
+    assert.equal(saves.length, 1);
+});
+
+test('semantic rules are opt-in and protected content never leaves the editable scope', async () => {
+    inspect();
+    settings.scopeTags = [{ startTag: '<think>', endTag: '</think>', enabled: true }];
+    const hidden = '<think>机密</think><!--机密--><UpdateVariable>机密</UpdateVariable>' + '\u0060机密\u0060';
+    chat.push({ is_user: false, mes: '<content>' + hidden + '</content>' });
+    assert.equal(buildAiRewriteTaskCheck(0, { manual: true }).task, null);
+    chat[0].mes = '机密<content>' + hidden + '路灯亮了。</content>';
+    settings.semanticRules[0].enabled = false;
+    await manual();
+    assert.equal(prompts.length, 0);
+    settings.semanticRules[0].enabled = true;
+    await manual();
+    assert.equal(prompts.length, 1);
+    assert.doesNotMatch(prompts[0], /机密/);
+    assert.match(prompts[0], /<s id="s1">路灯亮了。<\/s>/);
+});
+
+test('empty and malformed manual inspections cannot roll back an earlier revision', async () => {
+    const msg = { is_user: false, mes: '<content>改好。</content>' };
+    chat.push(msg);
+    writeMessageDiffAiStage(msg, 'main', '<content>原文。</content>', msg.mes, msg.mes);
+    const before = structuredClone(msg);
+    for (const response of ['{}', '{', '{"s1":""}', '{"s1":{"ruleId":"sem-1","text":""}}']) {
+        inspect('full', response);
+        await manual();
+        assert.deepEqual(msg, before);
+    }
+    assert.equal(saves.length, 0);
+});
+
+test('an unchanged required sentence cannot overwrite a previous manual revision during inspection', async () => {
+    const msg = { is_user: false, mes: '<content>清晰。</content>' };
+    chat.push(msg);
+    writeMessageDiffAiStage(msg, 'main', '<content>极其清晰。</content>', msg.mes, msg.mes);
+    const before = structuredClone(msg);
+    inspect('full', '{"hit-1":"极其清晰。"}');
+    await manual();
+    assert.deepEqual(msg, before);
+    assert.equal(saves.length, 0);
+});
+
+test('cancelling a zero-hit inspection prevents later windows and any write', async () => {
+    const text = '<content>' + ('等'.repeat(600) + '。').repeat(3) + '</content>';
+    chat.push({ is_user: false, mes: text });
+    inspect('full', () => {
+        resetAiRewriteRuntimeState('user-terminated');
+        return JSON.stringify({ s1: patch });
+    });
+    settings.aiRewrite.maxContextChars = 1000;
+    await manual();
+    assert.equal(prompts.length, 1);
+    assert.equal(chat[0].mes, text);
+    assert.equal(saves.length, 0);
+});
+
+test('an inspection snapshot retains its own rule names and only makes the original request', async () => {
+    inspect('full', () => {
+        settings.semanticRules[0].name = '后来改名';
+        settings.semanticRules[0].enabled = false;
+        return JSON.stringify({ 'hit-1': { ...patch, text: '极其明亮。' } });
+    });
+    chat.push({ is_user: false, mes: '<content>极其清晰。</content>' });
+    await manual();
+    assert.equal(prompts.length, 1);
+    assert.equal(chat[0].mes, '<content>极其明亮。</content>');
+    assert.deepEqual(getMessageDiffMeta(chat[0]).aiSources[0].semantic, ['记忆比喻']);
+});
+
+test('semantic responses keep valid required items and reject unknown, disabled and out-of-window patches', () => {
+    inspect();
+    const items = [{ id: 'hit-1' }, { id: 's2', semantic: true }];
+    const parse = obj => parseSemanticResponse(JSON.stringify(obj), items, settings.semanticRules);
+    assert.throws(() => parse({ s2: patch }), /未返回/);
+    assert.throws(() => parse({ 'hit-1': null }), /格式/);
+    for (const value of ['wrong', { ...patch, ruleId: 'other' }, { ...patch, text: '</content>' }, { ...patch, text: '  ' }]) {
+        const result = parse({ 'hit-1': '', s2: value, s3: patch });
+        assert.deepEqual([...result.accepted], [['hit-1', '']]);
+        assert.equal(result.rejectedCount, 2);
+    }
+    assert.deepEqual([...parse({ 'hit-1': patch }).sources], [['hit-1', ['记忆比喻']]]);
+    assert.throws(() => parseSemanticResponse('{"hit-1":"A","hit-1":""}', items, []), /重复/);
+    assert.throws(() => validateAiRewriteResponse('{"a":"A","\\u0061":""}', new Map([['a', {}]])), /重复/);
+    const text = '他说：“{}”，又写了 "a": 的示例。';
+    assert.equal(validateAiRewriteResponse(JSON.stringify({ a: text }), new Map([['a', {}]])).get('a'), text);
+});
+
+test('windows have distinct ids, one shared patch budget, and never resend the rewritten text', async () => {
+    inspect('full', prompt => {
+        const entries = [...prompt.matchAll(/<s id="([^"]+)">/g)].map(m => [m[1], patch]);
+        if (prompt.includes('id="hit-1"')) entries.push(['hit-1', '明亮。']);
+        return JSON.stringify(Object.fromEntries(entries));
+    });
+    Object.assign(settings.aiRewrite, { maxContextChars: 1000, maxItemsPerRequest: 1 });
+    const body = ('甲'.repeat(215) + '。').repeat(9);
+    chat.push({ is_user: false, mes: '<content>极其明亮。' + body + '</content>' });
+    await manual();
+    assert.equal(prompts.length, 3);
+    assert.equal(new Set(prompts.flatMap(p => [...p.matchAll(/<s id="([^"]+)">/g)].map(m => m[1]))).size, 9);
+    assert.ok(prompts.every(p => !p.includes(patch.text)));
+    assert.equal(chat[0].mes, '<content>明亮。' + body + '</content>');
+    assert.equal(saves.length, 1);
+});
+
+test('a single oversized sentence is left intact while subsequent short sentences are inspected', async () => {
+    inspect('full', JSON.stringify({ s2: patch }));
+    settings.aiRewrite.maxContextChars = 1000;
+    const long = '长'.repeat(1100) + '。';
+    chat.push({ is_user: false, mes: '<content>' + long + memory + '</content>' });
+    await manual();
+    assert.equal(prompts.length, 1);
+    assert.equal(chat[0].mes, '<content>' + long + patch.text + '</content>');
+});
+
+test('dense inspection markers respect the rendered prompt limit without losing candidates', async () => {
+    inspect();
+    settings.aiRewrite.maxContextChars = 40000;
+    const body = '路灯亮了。'.repeat(3000);
+    chat.push({ is_user: false, mes: '<content>' + body + '</content>' });
+    await manual();
+    assert.ok(prompts.length > 1 && prompts.every(prompt => prompt.length <= 50000));
+    const ids = prompts.flatMap(prompt => [...prompt.matchAll(/<s id="([^"]+)">/g)].map(m => m[1]));
+    assert.equal(ids.length, 3000);
+    assert.equal(new Set(ids).size, 3000);
+    assert.equal(saves.length, 0);
+});
+
+test('inspection leaves a manual edit intact when the response arrives late', async () => {
+    inspect('full', () => {
+        chat[0].mes = '<content>手改。</content>';
+        return JSON.stringify({ s1: patch });
+    });
+    chat.push({ is_user: false, mes: '<content>' + memory + '</content>' });
+    await manual();
+    assert.equal(chat[0].mes, '<content>手改。</content>');
+    assert.equal(saves.length, 0);
 });

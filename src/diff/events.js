@@ -14,7 +14,7 @@ import { saveCurrentChatNow } from '../chat/persistence.js';
 import { diffRuntimeState, getCurrentDiffIndex, getDiffComparisonForMessage, refreshDiffViewer } from './state.js';
 import { injectDiffButtons } from './view.js';
 import { maintainDiffRetention } from './retention.js';
-import { escapeHtml } from './compare.js';
+import { escapeHtml, renderAiSources } from './compare.js';
 import { renderDiffDocumentInBackground } from './background.js';
 import { collectAiXmlScopeSegments } from '../aiRewrite/matching.js';
 import { getMessageDiffBranchKey } from '../chat/messageBranch.js';
@@ -362,9 +362,10 @@ export function bindDiffEvents() {
             || getDiffMessageByIndex(index) !== msg || getMessageDiffBranchKey(msg) !== branchKey) return;
         renderedSnapshot = { msg, branchKey, text: msg.mes, meta: JSON.stringify(meta) };
         const empty = '<div class="blai-diff-empty">当前消息未触发差异。</div>';
-        contentEl.html(mode === 'full'
+        const body = mode === 'full'
             ? `<div class="blai-diff-full-text">${rendered.join('') || empty}</div>`
-            : rendered.join('<hr class="blai-diff-divider">') || empty);
+            : rendered.join('<hr class="blai-diff-divider">') || empty;
+        contentEl.html(renderAiSources(meta) + body);
     }
 
     diffRuntimeState.diffModalClose = closeDiffModal;

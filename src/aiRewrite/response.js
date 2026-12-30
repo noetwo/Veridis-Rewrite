@@ -41,6 +41,17 @@ export function parseAiRewriteResponseObject(rawText) {
             reason: 'invalid-rewrite-map',
         });
     }
+    // JSON.parse keeps only the last value. Inspect keys in the validated JSON, including escaped spellings.
+    const objects = [];
+    for (const [token, key] of candidate.matchAll(/("(?:[^"\\]|\\.)*")\s*:|"(?:[^"\\]|\\.)*"|[{}]/g)) {
+        if (token === '{') objects.push(new Set());
+        else if (token === '}') objects.pop();
+        else if (key) {
+            const id = JSON.parse(key);
+            if (objects.at(-1).has(id)) throw new AiRewriteResponseFormatError('API 返回重复的改写 id 或字段');
+            objects.at(-1).add(id);
+        }
+    }
     return parsed;
 }
 
@@ -68,6 +79,7 @@ export function validateAiRewriteEntries(returnedEntries, itemById) {
     for (const [rawId, rawValue] of returnedEntries) {
         const id = String(rawId || '');
         if (!itemById.has(id)) throw new AiRewriteResponseFormatError(`API 返回未知改写 id：${id || '(空)'}`);
+        if (accepted.has(id)) throw new AiRewriteResponseFormatError('API 返回重复的改写 id');
         accepted.set(id, validateAiRewriteTargetValue(id, rawValue));
     }
     return accepted;
@@ -76,6 +88,33 @@ export function validateAiRewriteEntries(returnedEntries, itemById) {
 export function validateAiRewriteResponse(rawText, itemById) {
     const parsed = parseAiRewriteResponseObject(rawText);
     return validateAiRewriteEntries(Object.entries(parsed), itemById);
+}
+
+export function parseSemanticResponse(rawText, items, semanticRules) {
+    const parsed = parseAiRewriteResponseObject(rawText);
+    const names = new Map(semanticRules.map(rule => [rule.id, rule.name]));
+    const accepted = new Map(), sources = new Map();
+    let rejectedCount = Object.keys(parsed).length;
+    for (const item of items) {
+        const { id, semantic } = item;
+        if (!Object.hasOwn(parsed, id)) {
+            if (!semantic) throw new AiRewriteResponseFormatError('API 未返回必改目标 ' + id);
+            continue;
+        }
+        const value = parsed[id];
+        const structured = value && typeof value === 'object' && !Array.isArray(value)
+            && Object.keys(value).length === 2 && names.has(value.ruleId) && typeof value.text === 'string' && value.text.trim();
+        const text = structured ? value.text : value;
+        if ((semantic && !structured) || typeof text !== 'string' || /<\s*(?:\/?\s*[\p{L}\p{N}_:]|!--)[^<>]*>/u.test(text)) {
+            if (!semantic) throw new AiRewriteResponseFormatError('API 返回的必改目标格式错误 ' + id);
+            continue;
+        }
+        rejectedCount--;
+        if (semantic && text === item.text) continue;
+        accepted.set(id, text);
+        if (structured) sources.set(id, [names.get(value.ruleId)]);
+    }
+    return { accepted, sources, rejectedCount };
 }
 
 export function parseAiResponse(rawText, itemById) {

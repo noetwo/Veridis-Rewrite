@@ -27,9 +27,26 @@ function applyResolvedReplacements(text, replacements) {
         }
         const rewritten = String(replacement.rewritten ?? '');
         output = output.slice(0, replacement.start) + rewritten + output.slice(replacement.end);
-        appliedRanges.push({ start: replacement.start, end: replacement.end });
+        appliedRanges.push(replacement);
     }
-    return { text: output };
+    return { text: output, applied: appliedRanges.reverse() };
+}
+
+function collectRewriteSources(task, original, applied, byId) {
+    const sources = [];
+    let delta = 0;
+    for (const { start, end, rewritten, itemId, strategy } of applied) {
+        const newStart = start + delta, newEnd = newStart + rewritten.length;
+        delta = newEnd - end;
+        if (strategy === 'raw-occurrence-fallback' || rewritten === original.slice(start, end)) continue;
+        const rules = byId.get(itemId).matches.map(match => task.ruleNames.get(match.ruleIndex + ':' + match.subRuleIndex));
+        sources.push({
+            start, end, newStart, newEnd,
+            rules: [...new Set(rules.filter(Boolean))],
+            semantic: task.semanticSources.get(itemId) || [],
+        });
+    }
+    return sources.length ? sources : undefined;
 }
 
 function applyRewritePlan(task, selectedReplacements, mode) {
@@ -69,9 +86,6 @@ function applyRewritePlan(task, selectedReplacements, mode) {
     if (!tailState) return { appliedCount: 0, reason: 'message-program-stage-changed' };
     const preservedTail = tailState.tail;
     const trimProgramEnd = tailState.trimProgramEnd;
-    const selectedItems = mode === 'ai'
-        ? task.items.filter((item) => selectedReplacements.has(item.id))
-        : task.items;
     const scope = analyzeAiScope(originalText, task.settings, task.aiSettings);
     const resolved = resolveRewriteTrackedRanges(originalText, task.items, task.aiSettings, scope.segments);
     if (!resolved.valid) return { appliedCount: 0, reason: 'item-locate-failed' };
@@ -87,6 +101,7 @@ function applyRewritePlan(task, selectedReplacements, mode) {
                 || (range.rangeType === 'occurrence' && protectedItemIds.has(range.itemId))
             : range.rangeType === 'occurrence'))
         .map((range) => ({
+            itemId: range.itemId,
             start: range.start,
             end: range.end,
             rewritten: mode === 'ai' && range.rangeType === 'sentence'
@@ -113,12 +128,14 @@ function applyRewritePlan(task, selectedReplacements, mode) {
         generationId: task.generationId || '', index: task.index, removedCount: guarded.removedCount,
     });
     const composition = applyResolvedReplacements(originalText, guarded.replacements);
+    const aiSources = mode === 'ai' ? collectRewriteSources(task, originalText, composition.applied, byId) : undefined;
     // Run only normal Program rules on the composition, never temporary streaming replacements.
     // Comment protection keeps comments away from AI only; Program rules may still edit or delete them.
     const programText = applyScopedCompiledReplacements(composition.text, task.programProcessors, task.settings);
     const desiredStage = {
         originalMes: originalText,
         aiMes: mode === 'ai' ? composition.text : null,
+        aiSources,
         programMes: programText,
         reverted: false,
     };
@@ -132,6 +149,7 @@ function applyRewritePlan(task, selectedReplacements, mode) {
         currentText,
         originalText,
         aiText: mode === 'ai' ? composition.text : null,
+        aiSources,
         programText,
         finalText,
         previousMeta: previous,
@@ -140,12 +158,11 @@ function applyRewritePlan(task, selectedReplacements, mode) {
         recordAiRewriteDebug('apply-skip', { reason: commitResult.reason, generationId: task.generationId || '' }, 'warn');
         return { appliedCount: 0, reason: commitResult.reason };
     }
-
-
+    const appliedCount = mode === 'ai' ? aiSources?.length ?? 0 : task.items.filter(item => !item.semantic).length;
     recordAiRewriteDebug('apply-success', {
         generationId: task.generationId || '',
         index: task.index,
-        appliedCount: selectedItems.length - rejectedCopies.length - protectedItemIds.size,
+        appliedCount,
         rejectedCount: rejectedCopies.length + protectedItemIds.size,
         protectedCount: protectedItemIds.size,
         strategies: guarded.replacements.map((replacement) => replacement.strategy),
@@ -153,7 +170,7 @@ function applyRewritePlan(task, selectedReplacements, mode) {
         afterLength: finalText.length,
     });
     return {
-        appliedCount: selectedItems.length - rejectedCopies.length - protectedItemIds.size,
+        appliedCount,
         rejectedCount: rejectedCopies.length + protectedItemIds.size,
         protectedCount: protectedItemIds.size,
         committed: true,

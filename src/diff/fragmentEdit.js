@@ -28,7 +28,7 @@ export function applyFragmentEdit(chat, draft, value) {
     const text = rebuildFromRecordedStage(draft.text, meta.programMes, next);
     if (text === null || !commitCurrentMessageText(msg, text, branch).ok) return false;
     // Keep original and AI provenance; user edits become the final stage.
-    writeMessageDiffAiStage(msg, branch, meta.originalMes, meta.aiMes, next);
+    writeMessageDiffAiStage(msg, branch, meta.originalMes, meta.aiMes, next, meta.aiSources);
     clearMessageDisplayText(msg);
     syncCurrentSwipeExtra(msg);
     return true;

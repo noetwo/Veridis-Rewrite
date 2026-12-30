@@ -14,6 +14,7 @@ import { applyAcceptedRewrites, applyProgramFallbackRewrites } from './apply.js'
 import { analyzeAiScope, getAiXmlScopeTags, escapeRegExp } from './scope.js';
 import { recordAiRewriteDebug } from './debug.js';
 import { requestRewriteGroups } from './requests.js';
+import { getChatSemanticRules } from './semantic.js';
 import { clearAiRewriteStatusToast, notifyAiRewriteStatus } from './status.js';
 import { redactAiRequestCredentials } from './communicationMonitor.js';
 
@@ -95,6 +96,17 @@ function finish({ task, accepted, error }) {
         return { status: 'disabled' };
     }
 
+    const notices = [];
+    if (task.skippedOversized) notices.push(task.skippedOversized + ' 处超出正文或请求长度上限，已跳过');
+    if (task.rejectedPatches) notices.push('忽略无效返回 ' + task.rejectedPatches + ' 处');
+    if (task.overLimit) notices.push('补改超限，已保留 ' + task.overLimit + ' 处原文');
+    if (task.aiSettings.semanticRules?.length && !task.automatic
+        && !task.items.some(item => accepted?.has(item.id) && accepted.get(item.id) !== item.text)) {
+        // A manual rerun can refer to the retained original. No patch must leave the live revision intact.
+        notifyAiRewriteStatus(error ? 'error' : notices.length ? 'warning' : 'success',
+            error ? '巡检未完成' : '未改动当前消息', [error || '没有可应用的改写', ...notices].join(' · '));
+        return { status: error ? 'apply-failed' : 'no-change' };
+    }
     if (accepted) {
         const result = applyAcceptedRewrites(task, accepted);
         if (result.rejectedCount) {
@@ -104,8 +116,9 @@ function finish({ task, accepted, error }) {
         }
         if (result.committed || result.reason === 'no-text-change') {
             recordAiRewriteDebug('run-success', { generationId: task.generationId, appliedCount: result.appliedCount });
-            const message = result.committed ? '已应用 ' + result.appliedCount + ' 个句子改写' : '没有新的文本变更';
-            notifyAiRewriteStatus('success', 'AI 改写成功', formatAiRewriteCompletionMessage(task, message));
+            const message = result.committed && result.appliedCount ? '已应用 ' + result.appliedCount + ' 个句子改写' : '没有新的 AI 改写';
+            notifyAiRewriteStatus(notices.length ? 'warning' : 'success', notices.length ? '部分巡检结果未应用' : 'AI 改写成功',
+                formatAiRewriteCompletionMessage(task, [message, ...notices].join(' · ')));
             return { status: result.committed ? 'applied' : 'no-change', applyResult: result };
         }
         error = result.reason;
@@ -201,6 +214,7 @@ export function maybeNotifyAiRewriteReadyFromStreamingText(index, text, lifecycl
     if (session?.phase !== 'active' || session.requestState !== 'idle') return;
     const settings = getSettings();
     const ai = settings.aiRewrite;
+    if (getChatSemanticRules(settings).length) return;
     const { wholeMessage, tagNames } = getAiXmlScopeTags(ai);
     if (wholeMessage) return;
     const key = tagNames.join(',');
