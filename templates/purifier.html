@@ -76,14 +76,27 @@
 
                         <div class="blai-home-sticky-controls">
                             <section class="blai-home-toolbar" aria-label="规则集工具栏">
-                                <h2>规则集</h2>
-                                <div class="blai-home-toolbar-actions">
+                                <h2 class="blai-visually-hidden">规则集</h2>
+                                <div class="blai-rule-tabs" role="tablist" aria-label="规则类型">
+                                    <button type="button" role="tab" id="blai-regular-tab" aria-selected="true" aria-controls="blai-regular-panel">常规规则 <span id="blai-regular-count">0</span></button>
+                                    <button type="button" role="tab" id="blai-semantic-tab" aria-selected="false" aria-controls="blai-semantic-panel" tabindex="-1">语义规则 <span id="blai-semantic-count">0</span></button>
+                                </div>
+                                <div class="blai-home-toolbar-actions" id="blai-regular-tools">
                                     <button id="blai-open-new-rule-btn" type="button" class="blai-home-toolbar-button blai-home-toolbar-button-primary"><i class="fas fa-plus" aria-hidden="true"></i><span>添加</span></button>
                                     <button id="blai-preset-search" type="button" class="blai-home-toolbar-button"><i class="fas fa-magnifying-glass" aria-hidden="true"></i><span>搜索</span></button>
                                     <button id="blai-batch-toggle" type="button" class="blai-home-toolbar-button" aria-expanded="false" aria-controls="blai-batch-operations"><i class="fas fa-list-check" aria-hidden="true"></i><span>编辑分组</span></button>
                                     <button id="blai-rule-sort-toggle" type="button" class="blai-home-toolbar-button" title="反转当前分组顺序" aria-label="反转当前分组顺序"><i class="fas fa-arrows-up-down" aria-hidden="true"></i><span>反序排序</span></button>
                                 </div>
+                                <div id="blai-semantic-tools" hidden>
+                                    <button id="blai-semantic-add" type="button" class="blai-home-toolbar-button blai-home-toolbar-button-primary"><i class="fas fa-plus" aria-hidden="true"></i>新增规则</button>
+                                    <button id="blai-semantic-examples" type="button" class="blai-home-toolbar-button">添加 6 条示例</button>
+                                    <button id="blai-semantic-sort" type="button" class="blai-home-toolbar-button" aria-pressed="false">排序</button>
+                                </div>
                             </section>
+                            <div id="blai-semantic-filter" hidden>
+                                <input id="blai-semantic-search" type="search" class="blai-input" placeholder="搜索分组、名称或巡检指令" aria-label="搜索语义规则">
+                                <span id="blai-semantic-result" role="status"></span>
+                            </div>
 
                             <section class="blai-home-batch-panel" id="blai-batch-operations" aria-label="批量编辑面板">
                                 <div class="blai-home-batch-heading">
@@ -99,9 +112,28 @@
                             </section>
                         </div>
 
-                        <section class="blai-home-rules" aria-label="规则卡片列表">
+                        <section id="blai-regular-panel" class="blai-home-rules" role="tabpanel" aria-labelledby="blai-regular-tab">
                             <div id="blai-home-rule-grid" class="blai-home-rule-grid"></div>
                         </section>
+                        <section id="blai-semantic-panel" class="blai-home-rules" role="tabpanel" aria-labelledby="blai-semantic-tab" hidden>
+                            <div id="blai-semantic-list" class="blai-home-rule-grid"></div>
+                        </section>
+                        <dialog id="blai-semantic-editor" aria-labelledby="blai-semantic-editor-title">
+                            <form>
+                                <h3 id="blai-semantic-editor-title">编辑语义规则</h3>
+                                <label>名称<input id="blai-semantic-name" class="blai-input" placeholder="例如：记忆收纳" autofocus></label>
+                                <label>分组<input id="blai-semantic-group" class="blai-input" list="blai-semantic-groups" placeholder="选择或输入分组名，留空为未分组"></label>
+                                <datalist id="blai-semantic-groups"></datalist>
+                                <label>巡检指令<textarea id="blai-semantic-instruction" class="blai-textarea" rows="5" required placeholder="写清哪些表达需要处理，哪些情况保留原文"></textarea></label>
+                                <label class="blai-ai-switch"><input type="checkbox" id="blai-semantic-enabled"><span class="blai-ai-switch-track" aria-hidden="true"></span><span>启用这条规则</span></label>
+                                <small>应用后立即生效。点击顶部保存按钮存入当前预设，临时规则可在首页新建存档。</small>
+                                <div class="blai-semantic-actions">
+                                    <button id="blai-semantic-delete" type="button" class="blai-home-toolbar-button blai-home-danger-action">删除规则</button>
+                                    <button id="blai-semantic-cancel" type="button" class="blai-home-toolbar-button">取消</button>
+                                    <button id="blai-semantic-apply" type="submit" class="blai-home-toolbar-button blai-home-toolbar-button-primary">应用</button>
+                                </div>
+                            </form>
+                        </dialog>
                     </section>
                     <section class="page-panel" data-page="ai">
                         <div id="blai-ai-settings" class="blai-ai-settings">
@@ -204,6 +236,7 @@
                                                 <h2 id="blai-semantic-title">普通聊天改写模式</h2>
                                                 <p id="blai-semantic-status" role="status"></p>
                                             </div>
+                                            <button type="button" id="blai-semantic-manage" class="blai-home-toolbar-button">前往管理</button>
                                         </header>
                                         <select id="blai-ai-semantic-mode" class="blai-select-box" aria-labelledby="blai-semantic-title">
                                             <option value="precise">精准模式 · 只改命中句</option>
@@ -211,28 +244,6 @@
                                             <option value="full">全文巡检 · 零命中也检查正文</option>
                                         </select>
                                         <small>巡检把本条回复允许发送的正文交给模型，长文可能分批。每条回复最多额外补改 8 句，超过时保留常规改写。清单没有有效规则时沿用精准模式。</small>
-                                        <details id="blai-semantic-rules">
-                                            <summary>管理语义清单</summary>
-                                            <div class="blai-semantic-actions">
-                                                <button id="blai-semantic-add" type="button" class="blai-home-toolbar-button">新增规则</button>
-                                                <button id="blai-semantic-examples" type="button" class="blai-home-toolbar-button">添加 6 条示例</button>
-                                            </div>
-                                            <select id="blai-semantic-list" class="blai-select-box" aria-label="选择语义规则"></select>
-                                            <div id="blai-semantic-editor" hidden>
-                                                <label class="blai-ai-control">名称<input id="blai-semantic-name" type="text" class="blai-input" data-semantic-field="name"></label>
-                                                <label class="blai-ai-control">分组<input id="blai-semantic-group" type="text" class="blai-input" data-semantic-field="group" placeholder="未分组"></label>
-                                                <label class="blai-ai-control">巡检指令<textarea id="blai-semantic-instruction" class="blai-textarea" rows="4" data-semantic-field="instruction" placeholder="写清要改的表达和需要保留的情况"></textarea></label>
-                                                <div class="blai-semantic-actions">
-                                                    <label class="blai-ai-switch">
-                                                        <input type="checkbox" id="blai-semantic-enabled" data-semantic-field="enabled">
-                                                        <span class="blai-ai-switch-track" aria-hidden="true"></span>
-                                                        <span>启用这条规则</span>
-                                                    </label>
-                                                    <button id="blai-semantic-delete" type="button" class="blai-home-toolbar-button">删除规则</button>
-                                                </div>
-                                            </div>
-                                            <small>编辑立即生效。点击顶部保存按钮将清单存入当前规则集。临时规则可在首页新建存档。</small>
-                                        </details>
                                         <label class="blai-ai-control">巡检补充要求（全局）
                                             <textarea id="blai-ai-semantic-prompt" class="blai-textarea" rows="3" placeholder="可选，补充文风和保留要求，无需占位符"></textarea>
                                         </label>
@@ -885,7 +896,7 @@
                                 <i class="fa-solid fa-ellipsis"></i>
                             </button>
                             <div id="blai-diff-actions-menu" class="blai-diff-actions-menu" hidden>
-                                <button id="blai-diff-related-mode-toggle" type="button" class="blai-diff-actions-item" title="点击差异文本后推测相关规则">
+                                <button id="blai-diff-related-mode-toggle" type="button" class="blai-diff-actions-item" title="查看本句改写来源，未记录时推测相关规则">
                                     <i id="blai-diff-related-mode-icon" class="fa-solid fa-crosshairs"></i>
                                     <span id="blai-diff-related-mode-text">相关规则：关闭</span>
                                 </button>

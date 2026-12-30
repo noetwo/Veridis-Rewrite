@@ -773,8 +773,7 @@ body #toast-container > .blai-ai-rewrite-toast.blai-ai-rewrite-progress-toast > 
 #blai-purifier-popup.blai-app-shell .blai-ai-request-options textarea { width: 100%; min-width: 0; box-sizing: border-box; font-size: calc(13px * var(--blai-ui-font-scale, 1)) !important; line-height: 1.6 !important; }
 .blai-ai-request-options small { font-size: calc(12px * var(--blai-ui-font-scale, 1)); line-height: 1.6; overflow-wrap: anywhere; }
 
-#blai-purifier-popup .blai-semantic-panel,
-#blai-purifier-popup #blai-semantic-editor:not([hidden]) {
+#blai-purifier-popup .blai-semantic-panel {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 10px;
@@ -789,8 +788,7 @@ body #toast-container > .blai-ai-rewrite-toast.blai-ai-rewrite-progress-toast > 
     font-size: calc(12px * var(--blai-ui-font-scale, 1));
 }
 #blai-semantic-status { overflow-wrap: anywhere; }
-#blai-semantic-rules { min-width: 0; padding-block: 10px; border-block: 1px solid var(--border-color); }
-#blai-semantic-rules summary { cursor: pointer; font-weight: 650; }
+#blai-purifier-popup #blai-semantic-manage { flex-shrink: 0; min-height: 36px; }
 #blai-purifier-popup .blai-semantic-actions {
     display: flex;
     align-items: center;
@@ -805,9 +803,8 @@ body #toast-container > .blai-ai-rewrite-toast.blai-ai-rewrite-progress-toast > 
     font-size: calc(13px * var(--blai-ui-font-scale, 1));
     white-space: normal;
 }
-#blai-purifier-popup #blai-semantic-editor { margin-top: 10px; }
 #blai-purifier-popup .blai-semantic-panel select { max-width: 100% !important; }
-#blai-purifier-popup .blai-semantic-panel :is(textarea, select), #blai-prompt-dialog textarea {
+#blai-purifier-popup .blai-semantic-panel :is(textarea, select), #blai-prompt-dialog textarea, #blai-semantic-editor textarea {
     display: block;
     width: 100%;
     min-width: 0;
@@ -821,7 +818,7 @@ body #toast-container > .blai-ai-rewrite-toast.blai-ai-rewrite-progress-toast > 
     font: inherit;
     line-height: 1.55;
 }
-#blai-prompt-dialog {
+#blai-prompt-dialog, #blai-semantic-editor {
     width: min(860px, 94vw);
     max-height: 90dvh;
     padding: 16px;
@@ -833,7 +830,7 @@ body #toast-container > .blai-ai-rewrite-toast.blai-ai-rewrite-progress-toast > 
     font-size: calc(13px * var(--blai-ui-font-scale, 1));
     overflow-wrap: anywhere;
 }
-#blai-prompt-dialog::backdrop { background: rgb(0 0 0 / 42%); }
+#blai-prompt-dialog::backdrop, #blai-semantic-editor::backdrop { background: rgb(0 0 0 / 42%); }
 #blai-prompt-dialog h3 { margin: 0; }
 #blai-prompt-dialog .blai-prompt-fields {
     display: grid;

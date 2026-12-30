@@ -1,5 +1,7 @@
 import { getActiveSemanticRules } from '../aiRewrite/semantic.js';
 import { getAppContext } from '../host/appContext.js';
+import { safeHtml } from '../ui/html.js';
+import { showResponsivePage } from '../ui/shell.js';
 import { showToast } from '../ui/notifications.js';
 import { getPresetAiRewriteSettings, normalizeSemanticRules } from './model.js';
 
@@ -12,88 +14,214 @@ const examples = [
     ['silence', '叙事比喻', '沉默实体化', '旁白把沉默写成有重量、质地或流动的物体时，直述谁没有说话。主语不明时不要猜测，保留真实的物理变化。'],
 ].map(([id, group, name, instruction]) => ({ id: 'example-' + id, group, name, instruction, enabled: true }));
 
-function showRule(settings) {
-    const id = $('#blai-semantic-list').val();
-    const rule = settings.semanticRules?.find(item => item.id === id);
-    $('#blai-semantic-editor').prop('hidden', !rule);
-    if (!rule) return;
-    $('#blai-semantic-enabled').prop('checked', rule.enabled);
-    for (const key of ['name', 'group', 'instruction']) $('#blai-semantic-' + key).val(rule[key]);
-}
-
 export function updateSemanticStatus(settings) {
     const ai = settings.aiRewrite;
-    const mode = ai.semanticMode;
     const count = getActiveSemanticRules(settings.semanticRules).length;
     const source = settings.activePreset || '临时规则';
-    const status = !ai.enabled ? 'AI 改写已关闭' : mode === 'precise' ? '使用全局精准提示词'
-        : !count ? '无有效语义规则，使用全局精准提示词' : '使用巡检协议和全局巡检补充要求';
+    const status = !ai.enabled ? 'AI 改写已关闭' : ai.semanticMode === 'precise' ? '精准模式不巡检'
+        : !count ? '无有效语义规则，沿用精准模式' : '使用全局巡检补充要求';
     $('#blai-semantic-status').text(`${source} · ${count} 条有效规则 · ${status}`);
+    $('#blai-semantic-count').text(String(settings.semanticRules?.length || 0));
     $('#blai-prompt-compare').prop('disabled', !settings.presets?.[settings.activePreset]?.aiRewrite);
 }
 
-export function renderSemanticSettings(settings, selected) {
-    const list = globalThis.document?.querySelector?.('#blai-semantic-list');
-    if (!list) return;
-    const previous = selected || list.value;
-    const groups = new Map();
-    list.replaceChildren();
-    for (const rule of settings.semanticRules || []) {
-        const name = rule.group.trim() || '未分组';
-        if (!groups.has(name)) {
-            const group = document.createElement('optgroup');
-            group.label = name;
-            groups.set(name, group);
-            list.append(group);
-        }
-        const label = !rule.enabled ? '停用' : rule.instruction.trim() ? '启用' : '缺少指令';
-        groups.get(name).append(new Option(`[${label}] ${rule.name || rule.id}`, rule.id));
+function selectRuleTab(semantic) {
+    const tab = document.getElementById(semantic ? 'blai-semantic-tab' : 'blai-regular-tab');
+    if (semantic && $('#blai-purifier-popup').hasClass('blai-is-batch-mode')) $('#blai-batch-toggle').trigger('click');
+    for (const button of document.querySelectorAll('.blai-rule-tabs [role="tab"]')) {
+        const active = button === tab;
+        button.tabIndex = active ? 0 : -1;
+        button.setAttribute('aria-selected', String(active));
+        document.getElementById(button.getAttribute('aria-controls')).hidden = !active;
     }
-    if (!list.options.length) list.append(new Option('尚无语义规则', ''));
-    if (settings.semanticRules?.some(rule => rule.id === previous)) list.value = previous;
-    showRule(settings);
+    document.getElementById('blai-regular-tools').hidden = semantic;
+    document.getElementById('blai-batch-operations').hidden = semantic;
+    document.getElementById('blai-semantic-tools').hidden = !semantic;
+    document.getElementById('blai-semantic-filter').hidden = !semantic;
+    tab.closest('.page-panel').scrollTop = 0;
+    tab.focus({ preventScroll: true });
+}
+
+function availableExamples(settings) {
+    return examples.filter(example => !settings.semanticRules.some(rule =>
+        rule.id === example.id || rule.instruction.trim() === example.instruction));
+}
+
+function renderSemanticList(settings) {
+    const list = document.getElementById('blai-semantic-list');
+    const search = document.getElementById('blai-semantic-search').value.trim().toLowerCase();
+    const sort = document.getElementById('blai-semantic-sort');
+    sort.disabled = !!search || settings.semanticRules.length < 2;
+    const sorting = !sort.disabled && sort.getAttribute('aria-pressed') === 'true';
+    sort.setAttribute('aria-pressed', String(sorting));
+    sort.textContent = sorting ? '完成排序' : '排序';
+    const addExamples = document.getElementById('blai-semantic-examples');
+    const missing = availableExamples(settings).length;
+    addExamples.hidden = !missing || sorting;
+    addExamples.textContent = `添加 ${missing} 条示例`;
+    const byGroup = new Map();
+    for (const rule of settings.semanticRules) {
+        const key = rule.group.trim();
+        if (!byGroup.has(key)) byGroup.set(key, []);
+        byGroup.get(key).push(rule);
+    }
+    const groups = [...byGroup.values()];
+    const save = () => {
+        getAppContext().saveSettingsDebounced();
+        updateSemanticStatus(settings);
+        renderSemanticList(settings);
+    };
+    let shown = 0;
+    const moveButtons = (i, size, name) => !sorting || size < 2 ? '' : [-1, 1].map(step => {
+        const label = (step < 0 ? '上移' : '下移') + safeHtml(name);
+        return `<button type="button" class="blai-semantic-move" data-step="${step}" title="${label}" aria-label="${label}" ${i + step < 0 || i + step >= size ? 'disabled' : ''}><i class="fas fa-chevron-${step < 0 ? 'up' : 'down'}" aria-hidden="true"></i></button>`;
+    }).join('');
+    list.innerHTML = groups.map((group, i) => {
+        const title = group[0].group.trim() || '未分组';
+        const enabled = group.filter(r => r.enabled).length;
+        const rows = group.map((rule, j) => {
+            const name = rule.name.trim() || '未命名规则';
+            if (search && ![title, name, rule.instruction].some(s => s.toLowerCase().includes(search))) return '';
+            shown++;
+            return `<div class="blai-semantic-row" data-item="${j}">
+                <label class="blai-home-enabled-control">
+                    <input type="checkbox" aria-label="启用 ${safeHtml(name)}" ${rule.enabled ? 'checked' : ''}>
+                    <span class="blai-home-enabled-indicator" aria-hidden="true"></span>
+                </label>
+                <button type="button" class="blai-semantic-edit" aria-label="编辑 ${safeHtml(name)}">
+                    <strong>${safeHtml(name)}</strong>${sorting ? '' : ' <i class="fas fa-pen blai-semantic-pen" aria-hidden="true"></i>'}
+                    <span>${safeHtml(rule.instruction.trim() || '缺少巡检指令，点击补充')}</span>
+                </button>
+                ${moveButtons(j, group.length, name)}
+            </div>`;
+        }).join('');
+        return rows ? `<article class="blai-home-card" data-group="${i}">
+            <header class="blai-home-card-header">
+                <label class="blai-home-enabled-control">
+                    <input type="checkbox" aria-label="启用整组 ${safeHtml(title)}" ${enabled === group.length ? 'checked' : ''} ${search ? 'disabled' : ''} ${enabled && enabled < group.length ? 'data-mixed' : ''}>
+                    <span class="blai-home-enabled-indicator" aria-hidden="true"></span>
+                    <span class="blai-home-card-title">${safeHtml(title)}</span>
+                    <span class="blai-home-card-count">${enabled}/${group.length}</span>
+                </label>
+                <div class="blai-home-card-actions">${moveButtons(i, groups.length, title)}</div>
+            </header>${rows}</article>` : '';
+    }).join('') || `<div class="blai-home-empty-state"><strong>${search ? '没有匹配的语义规则' : '当前预设还没有语义规则'}</strong><span>${search ? '换个关键词或清空搜索框' : '新增一条巡检指令，或添加 6 条示例后按需编辑'}</span></div>`;
+    for (const box of list.querySelectorAll('[data-mixed]')) box.indeterminate = true;
+    document.getElementById('blai-semantic-result').textContent = search
+        ? `找到 ${shown} 条，清空搜索可调整顺序` : `${groups.length} 组，${getActiveSemanticRules(settings.semanticRules).length} 条有效`;
+    list.onchange = event => {
+        const box = event.target;
+        if (!box.matches('input[type=checkbox]')) return;
+        const group = groups[box.closest('article').dataset.group];
+        const row = box.closest('[data-item]');
+        for (const rule of row ? [group[row.dataset.item]] : group) rule.enabled = box.checked;
+        const inputs = [...list.querySelectorAll('input')];
+        const index = inputs.indexOf(box);
+        save();
+        list.querySelectorAll('input')[index]?.focus({ preventScroll: true });
+    };
+    list.onclick = event => {
+        const button = event.target.closest('button');
+        if (!button) return;
+        const i = Number(button.closest('article').dataset.group);
+        const row = button.closest('[data-item]');
+        const j = row ? Number(row.dataset.item) : i;
+        const items = row ? groups[i] : groups;
+        if (button.classList.contains('blai-semantic-edit')) return editSemanticRule(settings, items[j]);
+        const step = Number(button.dataset.step);
+        const next = j + step;
+        if (!sorting || !items[next]) return;
+        [items[j], items[next]] = [items[next], items[j]];
+        settings.semanticRules = groups.flat();
+        save();
+        const target = row ? `[data-group="${i}"] [data-item="${next}"]` : `[data-group="${next}"] header`;
+        const parent = list.querySelector(target);
+        (parent.querySelector(`[data-step="${step}"]:enabled`) || parent.querySelector('button:enabled'))?.focus();
+    };
+}
+
+export function renderSemanticSettings(settings) {
+    if (!globalThis.document?.querySelector?.('#blai-semantic-list')) return;
+    const editor = document.getElementById('blai-semantic-editor');
+    if (editor.open) editor.close();
+    document.getElementById('blai-semantic-search').value = '';
+    document.getElementById('blai-semantic-sort').setAttribute('aria-pressed', 'false');
     updateSemanticStatus(settings);
+    renderSemanticList(settings);
+}
+
+function editSemanticRule(settings, rule) {
+    const editor = document.getElementById('blai-semantic-editor');
+    const form = editor.querySelector('form');
+    const rules = settings.semanticRules;
+    const name = document.getElementById('blai-semantic-name');
+    const group = document.getElementById('blai-semantic-group');
+    const enabled = document.getElementById('blai-semantic-enabled');
+    const instruction = document.getElementById('blai-semantic-instruction');
+    const remove = document.getElementById('blai-semantic-delete');
+    document.getElementById('blai-semantic-editor-title').textContent = rule ? '编辑语义规则' : '新增语义规则';
+    const groups = [...new Set(rules.map(r => r.group).filter(Boolean))];
+    document.getElementById('blai-semantic-groups').replaceChildren(...groups.map(g => new Option(g,g)));
+    name.value = rule?.name || '';
+    group.value = rule?.group || '';
+    enabled.checked = rule?.enabled !== false;
+    instruction.value = rule?.instruction || '';
+    instruction.setCustomValidity('');
+    instruction.oninput = () => instruction.setCustomValidity('');
+    const commit = () => {
+        editor.close();
+        renderSemanticSettings(settings);
+        getAppContext().saveSettingsDebounced();
+    };
+    form.onsubmit = event => {
+        event.preventDefault();
+        if (rules !== settings.semanticRules) return editor.close();
+        if (!instruction.value.trim()) {
+            instruction.setCustomValidity('请填写巡检指令');
+            return instruction.reportValidity();
+        }
+        const fields = { name: name.value.trim(), group: group.value.trim(), enabled: enabled.checked, instruction: instruction.value.trim() };
+        if (rule) Object.assign(rule, fields);
+        else settings.semanticRules = normalizeSemanticRules([...rules, fields]);
+        commit();
+    };
+    remove.hidden = !rule;
+    remove.onclick = () => {
+        if (!rule || rules !== settings.semanticRules || !confirm(`删除语义规则「${rule.name || rule.id}」？`)) return;
+        settings.semanticRules = rules.filter(r => r !== rule);
+        commit();
+    };
+    document.getElementById('blai-semantic-cancel').onclick = () => editor.close();
+    editor.showModal();
 }
 
 export function bindSemanticSettings(settings) {
     const { saveSettingsDebounced } = getAppContext();
-    const save = id => {
-        renderSemanticSettings(settings, id);
-        saveSettingsDebounced();
-    };
     renderSemanticSettings(settings);
-    $(document).off('change', '#blai-semantic-list').on('change', '#blai-semantic-list', () => showRule(settings));
-    $(document).off('click', '#blai-semantic-add').on('click', '#blai-semantic-add', () => {
-        settings.semanticRules = normalizeSemanticRules([...settings.semanticRules, { instruction: '' }]);
-        save(settings.semanticRules.at(-1).id);
-        $('#blai-semantic-name').trigger('focus');
+    const tabs = '.blai-rule-tabs [role=tab]';
+    $(document).off('click', tabs).on('click', tabs, function() { selectRuleTab(this.id === 'blai-semantic-tab'); });
+    $(document).off('keydown', tabs).on('keydown', tabs, function(event) {
+        if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+        event.preventDefault();
+        selectRuleTab(event.key === 'End' || (event.key !== 'Home' && this.id !== 'blai-semantic-tab'));
     });
+    $(document).off('click', '#blai-semantic-manage').on('click', '#blai-semantic-manage', () => {
+        showResponsivePage('overview');
+        selectRuleTab(true);
+    });
+    $(document).off('input', '#blai-semantic-search').on('input', '#blai-semantic-search', () => renderSemanticList(settings));
+    $(document).off('click', '#blai-semantic-sort').on('click', '#blai-semantic-sort', function() {
+        this.setAttribute('aria-pressed', String(this.getAttribute('aria-pressed') !== 'true'));
+        renderSemanticList(settings);
+    });
+    $(document).off('click', '#blai-semantic-add').on('click', '#blai-semantic-add', () => editSemanticRule(settings));
     $(document).off('click', '#blai-semantic-examples').on('click', '#blai-semantic-examples', () => {
-        const added = examples.filter(example => !settings.semanticRules.some(rule =>
-            rule.id === example.id || rule.instruction.trim() === example.instruction));
+        const added = availableExamples(settings);
         if (!added.length) return showToast('示例已在清单中');
         settings.semanticRules.push(...normalizeSemanticRules(added));
-        save(added[0].id);
+        renderSemanticSettings(settings);
+        saveSettingsDebounced();
         showToast(`已添加 ${added.length} 条示例，请保存当前规则集`);
-    });
-    $(document).off('click', '#blai-semantic-delete').on('click', '#blai-semantic-delete', () => {
-        const id = $('#blai-semantic-list').val();
-        const rule = settings.semanticRules.find(item => item.id === id);
-        if (!rule || !confirm(`删除语义规则「${rule.name || id}」？`)) return;
-        settings.semanticRules = settings.semanticRules.filter(item => item !== rule);
-        save();
-    });
-    const fields = '#blai-semantic-editor [data-semantic-field]';
-    $(document).off('input change', fields).on('input change', fields, function(event) {
-        const id = $('#blai-semantic-list').val();
-        const rule = settings.semanticRules.find(item => item.id === id);
-        if (!rule) return;
-        rule[this.dataset.semanticField] = this.type === 'checkbox' ? this.checked : this.value;
-        if (event.type === 'change') save(id);
-        else {
-            updateSemanticStatus(settings);
-            saveSettingsDebounced();
-        }
     });
     $(document).off('click', '#blai-prompt-compare').on('click', '#blai-prompt-compare', () => comparePresetPrompts(settings, true));
 }

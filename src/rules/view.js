@@ -478,6 +478,7 @@ export function renderTags() {
     const aiRuleCount = rules.reduce((count, rule) => count + (Array.isArray(rule?.subRules)
         ? rule.subRules.filter((sub) => sub?.rewriteMode === 'ai').length
         : 0), 0);
+    $('#blai-regular-count').text(String(rules.reduce((n, rule) => n + (rule.subRules?.length || 0), 0)));
     $('#blai-rule-group-count').text(String(rules.length));
     $('#blai-ai-rule-count').text(String(aiRuleCount));
     markRulesUiDirty(false);
