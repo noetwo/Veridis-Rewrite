@@ -4,7 +4,7 @@ import { normalizeAiApiPresetEntry, normalizeAiModelOptions } from './apiPreset.
  */
 import { getAppContext } from '../host/appContext.js';
 
-import { aiRewritePromptProtocolVersion, applyGemini31TemperatureMigration, defaultAiRewriteSettings, defaultSettings, extensionName, modifiedExtensionName, legacyExtensionName, isKnownBuiltInAiRewritePrompt, migrateKnownAiRewritePrompt, needsCustomGlobalPromptMigrationConfirmation, normalizeAiSamplingSettings, normalizeDiffTrackedMessageLimit, normalizeShujukuAutoProgramRewriteEnabled, resolveCustomGlobalPromptMigration } from './defaults.js';
+import { aiRewritePromptProtocolVersion, applyGemini31TemperatureMigration, defaultAiRewriteSettings, defaultSettings, extensionName, modifiedExtensionName, legacyExtensionName, builtInPromptVersion, normalizeAiRewritePromptForComparison, normalizeAiSamplingSettings, normalizeDiffTrackedMessageLimit, normalizeShujukuAutoProgramRewriteEnabled } from './defaults.js';
 import { markRulesDataDirty } from '../rules/state.js';
 import { logger } from '../log.js';
 import { cleanupInvalidPresetBindings } from '../presets/bindings.js';
@@ -39,7 +39,6 @@ function normalizeAiRewriteSettings(settings) {
     next.streamingEnabled = next.streamingEnabled === true;
     next.autoTriggerEnabled = next.autoTriggerEnabled === true;
     if (!['hybrid', 'full'].includes(next.semanticMode)) next.semanticMode = 'precise';
-    if (typeof next.semanticPromptTemplate !== 'string') next.semanticPromptTemplate = '';
     next.enabledDefaultApplied = next.enabledDefaultApplied === true;
     delete next.streamingRoughPreview;
     next.baseUrl = String(next.baseUrl || '').trim();
@@ -52,13 +51,16 @@ function normalizeAiRewriteSettings(settings) {
     next.gemini31TemperatureMigrationApplied = current.gemini31TemperatureMigrationApplied === true;
     applyGemini31TemperatureMigration(next);
     delete next.promptScope;
-    const savedPromptTemplate = String(current.promptTemplate || '');
-    next.promptTemplate = migrateKnownAiRewritePrompt(savedPromptTemplate) || defaultAiRewriteSettings.promptTemplate;
+    // An older installation without a semantic prompt must keep that field empty until the user opts in.
+    const hasPrompt = typeof current.promptTemplate === 'string' && current.promptTemplate.trim();
+    next.promptTemplate = hasPrompt ? current.promptTemplate : defaultAiRewriteSettings.promptTemplate;
+    next.semanticPromptTemplate = typeof current.semanticPromptTemplate === 'string'
+        ? current.semanticPromptTemplate : hasPrompt ? '' : defaultAiRewriteSettings.semanticPromptTemplate;
     next.promptProtocolVersion = aiRewritePromptProtocolVersion;
-    next.globalPromptMigrationDecisionMade = !savedPromptTemplate
-        || isKnownBuiltInAiRewritePrompt(savedPromptTemplate)
-        || savedPromptTemplate === defaultAiRewriteSettings.promptTemplate
-        || current.globalPromptMigrationDecisionMade === true;
+    if (['promptTemplate', 'semanticPromptTemplate'].every(key =>
+        normalizeAiRewritePromptForComparison(next[key]) === normalizeAiRewritePromptForComparison(defaultAiRewriteSettings[key]))) {
+        settings.promptUpdateSeen = builtInPromptVersion;
+    }
     Object.assign(next, normalizeAiSamplingSettings(next));
     const normalizedTimeoutMs = Number.isFinite(Number(next.timeoutMs)) ? Math.min(Math.max(Math.round(Number(next.timeoutMs)), 1000), 120000) : defaultAiRewriteSettings.timeoutMs;
     next.timeoutMs = current.timeoutDefault120sApplied !== true && normalizedTimeoutMs === 20000
@@ -194,8 +196,6 @@ export function ensureSettingsShape() {
     if (settings.modifiedSettingsImportDecisionMade === undefined) settings.modifiedSettingsImportDecisionMade = false;
     cleanupInvalidPresetBindings();
 }
-
-export { needsCustomGlobalPromptMigrationConfirmation, resolveCustomGlobalPromptMigration };
 
 function normalizeRuleShape(rule, index = 0) {
     if (!rule || typeof rule !== 'object') return;

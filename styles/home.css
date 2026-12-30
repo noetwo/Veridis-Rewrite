@@ -1131,6 +1131,22 @@
     border-bottom: 1px solid var(--border-color);
 }
 
+#blai-purifier-popup .blai-builtin-preset {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 10px;
+    font-size: calc(12px * var(--blai-ui-font-scale, 1));
+    line-height: 1.5;
+    color: var(--text-secondary);
+}
+
+#blai-purifier-popup .blai-builtin-preset button {
+    flex-shrink: 0;
+    min-height: 36px;
+    font-size: inherit;
+}
+
 #blai-purifier-popup .blai-home-dataset-row {
     min-width: 0;
     display: flex;

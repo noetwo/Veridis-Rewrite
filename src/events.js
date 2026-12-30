@@ -6,6 +6,7 @@ import { showResponsivePage, updateLegacyPurifierWarning } from './ui/shell.js';
 import { applyPresetByName, hasActivePresetUnsavedChanges } from './presets/application.js';
 import { refreshCharacterBindingUI, updateToolbarUI } from './presets/view.js';
 import { bindPresetEvents } from './presets/events.js';
+import { comparePrompts } from './presets/semanticUi.js';
 import { bindRuleEvents } from './rules/events.js';
 import { closeRuleSearchModal, renderTags } from './rules/view.js';
 import { syncPersonaDescriptionProtectionControl } from './ui/personaProtection.js';
@@ -32,7 +33,7 @@ export function bindEvents() {
         renderTags();
         renderScopeTagsModal();
         $('#blai-purifier-popup').css('display', 'grid').hide().fadeIn(200);
-        offerMainTourFirstUse();
+        if (!comparePrompts(settings, { builtIn: true })) offerMainTourFirstUse();
     };
     bindComposerButtonAiRewriteEvent(eventSource);
     bindFeedbackEvents();

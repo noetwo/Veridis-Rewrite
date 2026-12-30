@@ -9,7 +9,8 @@ import { presetsRuntimeState, markPresetsUiDirty } from './state.js';
 import { getCurrentChatCompletionPresetName, getCurrentCharacterContext } from '../host/context.js';
 import { normalizeRuleActivationSafety } from '../rules/model.js';
 import { buildPresetEntry, deepClone, getCurrentPresetAiRewriteSettings, getPresetAiRewriteSettings, normalizeImportedRulesPayload, normalizePresetAiRewriteSettings, normalizeSemanticRules } from './model.js';
-import { comparePresetPrompts, renderSemanticSettings } from './semanticUi.js';
+import { comparePrompts, renderSemanticSettings } from './semanticUi.js';
+import { generalPreset, generalPresetName } from './general219.js';
 import { getPresetBindingUsage } from './bindings.js';
 import { applyCharacterPresetBinding, applyPresetByName, hasActivePresetUnsavedChanges } from './application.js';
 import { refreshCharacterBindingUI, updateToolbarUI } from './view.js';
@@ -229,7 +230,7 @@ function importPresetAndSwitch() {
     markPresetsUiDirty(true);
     applyPresetByName(name);
     closeImportChoiceModal();
-    comparePresetPrompts(settings);
+    comparePrompts(settings);
     showToast(`已导入并切换：${name}`);
 }
 
@@ -252,8 +253,29 @@ function importPresetAsTemporaryPreview() {
     closeImportChoiceModal();
 }
 
+function loadGeneralPreset(settings) {
+    if (!confirmUnsavedBeforeReplacingCurrentRules('并载入内置规则集')) return;
+    if (!settings.activePreset && (settings.rules.length || settings.semanticRules?.length)) {
+        const temporaryName = makeUniquePresetName('临时规则');
+        if (!confirm(`先把临时规则保存为「${temporaryName}」，再切换到「${generalPresetName}」？`)) return;
+        settings.presets[temporaryName] = buildCurrentPresetEntry(settings);
+    }
+    const entry = buildPresetEntry(normalizeImportedRuleList(generalPreset.rules), generalPreset.aiRewrite, generalPreset.semanticRules);
+    const snapshot = JSON.stringify(entry);
+    // Reuse an untouched copy, including a numbered copy created after a name collision.
+    const existing = Object.keys(settings.presets).find(name => name.startsWith(generalPresetName)
+        && JSON.stringify(settings.presets[name]) === snapshot);
+    const name = existing || makeUniquePresetName(generalPresetName);
+    if (!existing) settings.presets[name] = entry;
+    markPresetsUiDirty(true);
+    applyPresetByName(name);
+    showToast(`已载入「${name}」，全局提示词和开关保持不变`);
+}
+
 export function bindPresetEvents() {
     const { extension_settings, saveSettingsDebounced } = getAppContext();
+
+    $(document).off('click', '#blai-preset-builtin').on('click', '#blai-preset-builtin', () => loadGeneralPreset(extension_settings[extensionName]));
 
     $(document).off('click.blaiBindMenu').on('click.blaiBindMenu', function(e) {
         if ($(e.target).closest('.blai-bind-menu-wrap').length > 0) return;
@@ -274,7 +296,7 @@ export function bindPresetEvents() {
         }
 
         applyPresetByName(newPreset, { skipRender: true });
-        if (oldPreset !== newPreset) comparePresetPrompts(settings);
+        if (oldPreset !== newPreset) comparePrompts(settings);
         $('#blai-preset-select, #blai-tools-preset-select').val(newPreset);
         renderTags();
         refreshCharacterBindingUI();

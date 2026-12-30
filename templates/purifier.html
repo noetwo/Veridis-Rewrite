@@ -24,10 +24,10 @@
                     class="blai-global-description"
                 >管理规则集、查看统计并编辑规则。</p>
             </header>
-            <dialog id="blai-prompt-dialog" aria-labelledby="blai-prompt-dialog-title">
+            <dialog id="blai-prompt-dialog" aria-labelledby="blai-prompt-dialog-title" aria-describedby="blai-prompt-description">
                 <form method="dialog">
                     <h3 id="blai-prompt-dialog-title" tabindex="-1" autofocus></h3>
-                    <p>下方只列出有差异的提示词。普通聊天使用全局设置，深度净化使用所选预设。同步不会修改连接、参数或开关。</p>
+                    <p id="blai-prompt-description"></p>
                     <div class="blai-prompt-fields"></div>
                     <div class="blai-semantic-actions">
                         <button id="blai-prompt-keep" type="submit" class="blai-home-toolbar-button" value="keep">保留当前提示词</button>
@@ -71,6 +71,12 @@
                                     <button type="button" data-blai-click-proxy="#blai-preset-export"><i class="fas fa-file-export" aria-hidden="true"></i><span>导出</span></button>
                                     <button type="button" class="blai-home-danger-action" data-blai-click-proxy="#blai-preset-delete"><i class="fas fa-trash" aria-hidden="true"></i><span>删除</span></button>
                                 </div>
+                            </div>
+                            <div class="blai-builtin-preset">
+                                <button id="blai-preset-builtin" type="button" class="blai-home-toolbar-button" aria-describedby="blai-builtin-summary">
+                                    <i class="fas fa-layer-group" aria-hidden="true"></i>载入通用 2.19
+                                </button>
+                                <span id="blai-builtin-summary">19 组 · 85 条子规则 · 9 条语义规则，含成人词汇和直接删除规则</span>
                             </div>
                         </section>
 
@@ -215,7 +221,7 @@
                                             <summary>管理语义清单</summary>
                                             <div class="blai-semantic-actions">
                                                 <button id="blai-semantic-add" type="button" class="blai-home-toolbar-button">新增规则</button>
-                                                <button id="blai-semantic-examples" type="button" class="blai-home-toolbar-button">添加 6 条示例</button>
+                                                <button id="blai-semantic-examples" type="button" class="blai-home-toolbar-button">添加 9 条示例</button>
                                             </div>
                                             <select id="blai-semantic-list" class="blai-select-box" aria-label="选择语义规则"></select>
                                             <div id="blai-semantic-editor" hidden>
@@ -249,6 +255,7 @@
                                         </header>
                                         <textarea id="blai-ai-prompt" class="blai-textarea blai-ai-prompt-input" rows="8" aria-label="全局提示词"></textarea>
                                         <div class="blai-semantic-actions">
+                                            <button id="blai-prompt-default" type="button" class="blai-home-toolbar-button">对比内置提示词</button>
                                             <button id="blai-prompt-compare" type="button" class="blai-home-toolbar-button">对比并同步预设提示词</button>
                                         </div>
                                     </section>

@@ -22,6 +22,12 @@
     flex-wrap: wrap;
     justify-content: flex-end;
 }
+@media (min-width: 1121px) {
+    #blai-purifier-popup .blai-home-dataset-row {
+        flex-flow: row wrap;
+        align-items: center;
+    }
+}
 #blai-purifier-popup .blai-home-rule-grid,
 #blai-purifier-popup .blai-ai-columns,
 #blai-purifier-popup.blai-app-shell .content-grid {

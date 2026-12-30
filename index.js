@@ -15,12 +15,11 @@ import { createRetryableBoot } from './src/host/boot.js';
 import { setupUI } from './src/ui/shell.js';
 import { updateToolbarUI } from './src/presets/view.js';
 import { applyCharacterPresetBinding } from './src/presets/application.js';
-import { showRiskConfirmModal } from './src/ui/notifications.js';
 import { performGlobalChatMaintenance } from './src/chat/cleanse.js';
 import { isTauriTavernHost, waitForTauriTavernReady } from './src/integrations/tauriTavern.js';
 import { isBaiBaiToolkitInstalled } from './src/integrations/baiBai.js';
 import { isLoreFrameInstalled } from './src/integrations/loreFrame.js';
-import { createDefaultSettings, maybeCopyLegacySettings, maybeImportModifiedSettingsIntoSharedNamespace, migrateOldData, needsCustomGlobalPromptMigrationConfirmation, resolveCustomGlobalPromptMigration } from './src/settings/migration.js';
+import { createDefaultSettings, maybeCopyLegacySettings, maybeImportModifiedSettingsIntoSharedNamespace, migrateOldData } from './src/settings/migration.js';
 import { syncComposerButtonScript } from './src/aiRewrite/composerButton.js';
 import { readExtensionManifest } from './src/host/extensionManifest.js';
 import { resolveExtensionIdentity } from './src/host/extensionIdentity.js';
@@ -70,12 +69,6 @@ jQuery(() => {
         if (isBaiBaiToolkitInstalled()) logger.info('[屏蔽词净化助手] 已启用柏宝箱兼容层');
         if (isLoreFrameInstalled()) logger.info('[屏蔽词净化助手] 已启用 LoreFrame 兼容层');
         await setupUI(extensionsModule.renderExtensionTemplateAsync, templateDirectory);
-        const aiRewrite = extension_settings[extensionName].aiRewrite;
-        if (needsCustomGlobalPromptMigrationConfirmation(aiRewrite)) {
-            const accepted = await showRiskConfirmModal('【屏蔽词净化助手 AI 改写版】的全局提示词写法已经更新。检测到你当前使用的是自定义提示词，是否应用新版默认全局提示词？');
-            resolveCustomGlobalPromptMigration(aiRewrite, accepted);
-            saveSettingsDebounced();
-        }
         bindEvents();
         bindUpdateStatusEvents(() => initializeUpdateStatus());
         syncComposerButtonScript(extension_settings[extensionName].showComposerAiRewriteButton);

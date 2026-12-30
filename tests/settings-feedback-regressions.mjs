@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { initAppContext } from '../src/host/appContext.js';
-import { defaultSettings, extensionName, modifiedExtensionName, legacyExtensionName } from '../src/settings/defaults.js';
+import { builtInPromptVersion, defaultSettings, extensionName, modifiedExtensionName, legacyExtensionName, protocol7AiRewritePrompt } from '../src/settings/defaults.js';
 import { bindPresetEvents } from '../src/presets/events.js';
 import { buildPresetEntry } from '../src/presets/model.js';
 import { bindZhEvents } from '../src/zh/events.js';
@@ -71,6 +71,41 @@ function migrationHarness(shared = makeSettings(), modified = {}, legacy = {}) {
     zhRuntimeState.zhVariantDictionary = null;
     return extension_settings;
 }
+
+test('fresh settings and existing matching prompts do not offer a global prompt update', () => {
+    for (const aiRewrite of [undefined, {}, { ...defaultSettings.aiRewrite,
+        promptTemplate: defaultSettings.aiRewrite.promptTemplate.replaceAll('\n', '\r\n') }]) {
+        const settings = { ...makeSettings(), aiRewrite };
+        migrationHarness(settings);
+        migration.migrateOldData();
+        assert.equal(settings.promptUpdateSeen, builtInPromptVersion);
+        assert.equal(settings.aiRewrite.promptTemplate.replaceAll('\r\n', '\n'), defaultSettings.aiRewrite.promptTemplate);
+        assert.equal(settings.aiRewrite.semanticPromptTemplate, defaultSettings.aiRewrite.semanticPromptTemplate);
+    }
+});
+
+test('upgrades preserve both old prompts until a choice is made, regardless of an earlier migration decision', () => {
+    for (const [promptTemplate, semanticPromptTemplate] of [
+        [protocol7AiRewritePrompt, undefined], ['自定义精准', '自定义巡检'],
+        [defaultSettings.aiRewrite.promptTemplate, ''], ['旧精准', defaultSettings.aiRewrite.semanticPromptTemplate],
+    ]) {
+        const settings = makeSettings();
+        Object.assign(settings.aiRewrite, { promptTemplate, semanticPromptTemplate, globalPromptMigrationDecisionMade: true });
+        if (semanticPromptTemplate === undefined) delete settings.aiRewrite.semanticPromptTemplate;
+        migrationHarness(settings);
+        migration.migrateOldData();
+        assert.notEqual(settings.promptUpdateSeen, builtInPromptVersion);
+        assert.equal(settings.aiRewrite.promptTemplate, promptTemplate);
+        assert.equal(settings.aiRewrite.semanticPromptTemplate, semanticPromptTemplate ?? '');
+        settings.promptUpdateSeen = builtInPromptVersion;
+        const reload = JSON.parse(JSON.stringify(settings));
+        migrationHarness(reload);
+        migration.migrateOldData();
+        assert.equal(reload.promptUpdateSeen, builtInPromptVersion);
+        assert.equal(reload.aiRewrite.promptTemplate, promptTemplate);
+        assert.equal(reload.aiRewrite.semanticPromptTemplate, semanticPromptTemplate ?? '');
+    }
+});
 
 test('new preset saves temporary rules without replacing the live working list', () => {
     const h = presetHarness();

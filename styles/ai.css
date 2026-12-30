@@ -834,10 +834,33 @@ body #toast-container > .blai-ai-rewrite-toast.blai-ai-rewrite-progress-toast > 
     overflow-wrap: anywhere;
 }
 #blai-prompt-dialog::backdrop { background: rgb(0 0 0 / 42%); }
-#blai-prompt-dialog h3 { margin: 0; }
+#blai-prompt-dialog form {
+    display: flex;
+    flex-direction: column;
+    max-height: calc(90dvh - 34px);
+}
+#blai-prompt-dialog h3 { margin: 0; font-size: 1.23em; line-height: 1.4; }
+#blai-prompt-dialog h3:focus { outline: none; }
+#blai-prompt-description {
+    margin: 6px 0 16px;
+    line-height: 1.6;
+    color: var(--text-secondary);
+}
 #blai-prompt-dialog .blai-prompt-fields {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
     gap: 12px;
+    min-height: min(100px, 20dvh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
 }
 #blai-prompt-dialog textarea { max-height: 26dvh; margin-top: 5px; }
+#blai-prompt-dialog .blai-semantic-actions {
+    justify-content: flex-end;
+    flex-shrink: 0;
+    margin: 14px 0 0;
+}
+@media (max-width: 740px) {
+    #blai-prompt-dialog textarea { max-height: 12dvh; }
+    #blai-prompt-dialog .blai-semantic-actions button { flex: 1 1 auto; }
+}
