@@ -32,6 +32,7 @@ export function getMessageDiffMeta(msg, branchKey = getMessageDiffBranchKey(msg)
         originalMes: entry.originalMes,
         aiMes: entry.aiMes,
         ...(Array.isArray(entry.aiSources) ? { aiSources: entry.aiSources } : {}),
+        ...(isObject(entry.aiRun) ? { aiRun: entry.aiRun } : {}),
         programMes: entry.programMes,
         reverted: entry.reverted,
         ...(entry.reverted && typeof entry.restoreMes === 'string' ? { restoreMes: entry.restoreMes } : {}),
@@ -56,9 +57,10 @@ export function writeMessageDiffProgram(msg, branchKey, originalMes, programMes)
     return writeBranchMeta(msg, branchKey, { originalMes, aiMes: null, programMes, reverted: false });
 }
 
-export function writeMessageDiffAiStage(msg, branchKey, originalMes, aiMes, programMes, aiSources) {
+export function writeMessageDiffAiStage(msg, branchKey, originalMes, aiMes, programMes, aiSources, aiRun) {
     return writeBranchMeta(msg, branchKey, {
-        originalMes, aiMes, programMes, reverted: false, ...(aiSources?.length ? { aiSources } : {}),
+        originalMes, aiMes, programMes, reverted: false,
+        ...(aiSources?.length ? { aiSources } : {}), ...(aiRun ? { aiRun } : {}),
     });
 }
 

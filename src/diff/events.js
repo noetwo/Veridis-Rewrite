@@ -14,7 +14,8 @@ import { saveCurrentChatNow } from '../chat/persistence.js';
 import { diffRuntimeState, getCurrentDiffIndex, getDiffComparisonForMessage, refreshDiffViewer } from './state.js';
 import { injectDiffButtons } from './view.js';
 import { maintainDiffRetention } from './retention.js';
-import { escapeHtml, renderAiSources } from './compare.js';
+import { escapeHtml, describeSource } from './compare.js';
+import { describeRewrite } from '../aiRewrite/summary.js';
 import { renderDiffDocumentInBackground } from './background.js';
 import { collectAiXmlScopeSegments } from '../aiRewrite/matching.js';
 import { getMessageDiffBranchKey } from '../chat/messageBranch.js';
@@ -97,7 +98,7 @@ export function bindDiffEvents() {
         $('#blai-diff-modal').toggleClass('blai-diff-related-mode', enabled);
         $('#blai-diff-related-mode-icon').attr('class', enabled ? 'fa-solid fa-crosshairs blai-related-active-icon' : 'fa-solid fa-crosshairs');
         $('#blai-diff-related-mode-text').text(enabled ? '相关规则：开启' : '相关规则：关闭');
-        $('#blai-diff-related-mode-toggle').attr('title', enabled ? '关闭相关规则模式' : '点击差异文本后推测相关规则');
+        $('#blai-diff-related-mode-toggle').attr('title', enabled ? '关闭相关规则模式' : '查看本句改写来源，未记录时推测相关规则');
         if (!enabled) closeDiffRelatedModal();
     };
 
@@ -111,6 +112,7 @@ export function bindDiffEvents() {
         const node = element?.[direction];
         return node?.nodeType === Node.ELEMENT_NODE
             && node.matches('del.blai-diff-change, ins.blai-diff-change')
+            && node.getAttribute('data-blai-source') === element.getAttribute('data-blai-source')
             && node.getAttribute('data-blai-diff-section') === element.getAttribute('data-blai-diff-section') ? node : null;
     };
 
@@ -139,9 +141,13 @@ export function bindDiffEvents() {
         const newEnd = readDiffChangeNumber(pairedInsert || element, 'new-end') ?? newStart;
         const deletedText = pairedDelete ? String(pairedDelete.textContent || '') : (clickedType === 'delete' ? clickedText : '');
         const insertedText = pairedInsert ? String(pairedInsert.textContent || '') : (clickedType === 'insert' ? clickedText : '');
+        const sourceIndex = readDiffChangeNumber(element, 'source');
+        const source = section === 'ai' && Number.isInteger(sourceIndex)
+            ? renderedSnapshot?.aiSources?.[sourceIndex] : null;
 
         return {
             section,
+            source,
             clickedType,
             clickedText,
             deletedText,
@@ -214,6 +220,22 @@ export function bindDiffEvents() {
         const change = buildDiffChangeFromElement(element);
         if (!change) return;
         const rules = extension_settings[extensionName]?.rules || [];
+        const label = describeSource(change.source);
+        if (label) {
+            const buttons = [];
+            for (const [i, group] of rules.entries()) {
+                for (const [j, sub] of (group.subRules || []).entries()) {
+                    const name = sub.remark || group.name || '合集 ' + (i + 1);
+                    if (sub.rewriteMode !== 'ai' || !Array.isArray(change.source.rules) || !change.source.rules.includes(name)) continue;
+                    buttons.push(`<button type="button" class="blai-diff-related-candidate" data-rule-index="${i}" data-subrule-index="${j}">${escapeHtml(group.name)} / ${escapeHtml(name)}</button>`);
+                }
+            }
+            $('#blai-diff-related-modal .blai-diff-related-title').text('本句改写来源');
+            $('#blai-diff-related-body').html(`<div class="blai-source-detail">${escapeHtml(label)}</div>`
+                + (buttons.length ? `<div class="blai-diff-related-note">当前预设中的同名规则，点击可编辑</div><div class="blai-diff-related-list">${buttons.join('')}</div>` : ''));
+            $('#blai-diff-related-modal').css('display', 'flex');
+            return;
+        }
         const candidates = findRelatedRulesForDiffChange(change, rules, { maxCount: 10 });
         renderRelatedRulesModal(change, candidates);
     };
@@ -339,7 +361,7 @@ export function bindDiffEvents() {
             const pair = getDiffComparisonForMessage(index, section);
             if (!pair) return [];
             const aiSettings = extension_settings[extensionName].aiRewrite;
-            return [{ ...pair, section, ...(mode === 'full' ? {} : {
+            return [{ ...pair, section, aiSources: section === 'ai' ? meta.aiSources : undefined, ...(mode === 'full' ? {} : {
                 oldRanges: collectAiXmlScopeSegments(pair.oldText, aiSettings, { includeEmpty: true }),
                 newRanges: collectAiXmlScopeSegments(pair.newText, aiSettings, { includeEmpty: true }),
             }) }];
@@ -360,12 +382,15 @@ export function bindDiffEvents() {
         }
         if (controller.signal.aborted || diffRuntimeState.currentMessage !== msg
             || getDiffMessageByIndex(index) !== msg || getMessageDiffBranchKey(msg) !== branchKey) return;
-        renderedSnapshot = { msg, branchKey, text: msg.mes, meta: JSON.stringify(meta) };
+        renderedSnapshot = { msg, branchKey, text: msg.mes, meta: JSON.stringify(meta), aiSources: meta.aiSources };
         const empty = '<div class="blai-diff-empty">当前消息未触发差异。</div>';
         const body = mode === 'full'
             ? `<div class="blai-diff-full-text">${rendered.join('') || empty}</div>`
             : rendered.join('<hr class="blai-diff-divider">') || empty;
-        contentEl.html(renderAiSources(meta) + body);
+        const { title, detail } = describeRewrite(meta.aiRun, meta.aiSources);
+        const summary = meta.aiRun || meta.aiSources?.length
+            ? `<div class="blai-diff-summary"><strong>${title}</strong><span>${detail}</span></div>` : '';
+        contentEl.html(summary + body);
     }
 
     diffRuntimeState.diffModalClose = closeDiffModal;
@@ -452,7 +477,13 @@ export function bindDiffEvents() {
     $(document).off('click', '#blai-diff-revert-toggle').on('click', '#blai-diff-revert-toggle', () => toggleCurrentDiffRevert());
     $(document).off('click', '#blai-diff-ai-rewrite').on('click', '#blai-diff-ai-rewrite', () => triggerCurrentDiffAiRewrite());
 
-    $(document).off('click', '#blai-diff-modal-content del.blai-diff-change, #blai-diff-modal-content ins.blai-diff-change').on('click', '#blai-diff-modal-content del.blai-diff-change, #blai-diff-modal-content ins.blai-diff-change', function(e) {
+    const changeSelector = '#blai-diff-modal-content del.blai-diff-change, #blai-diff-modal-content ins.blai-diff-change';
+    $(document).off('keydown', changeSelector).on('keydown', changeSelector, function(e) {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        this.click();
+    });
+    $(document).off('click', changeSelector).on('click', changeSelector, function(e) {
         if (diffRuntimeState.diffRelatedRuleMode !== true) {
             e.preventDefault();
             e.stopPropagation();
@@ -462,12 +493,14 @@ export function bindDiffEvents() {
             const fresh = renderedSnapshot?.msg === msg && renderedSnapshot.branchKey === getMessageDiffBranchKey(msg)
                 && renderedSnapshot.text === msg?.mes && renderedSnapshot.meta === JSON.stringify(getMessageDiffMeta(msg));
             fragmentDraft = fresh && change && captureFragmentEdit(chat, msg, change.section, change);
-            $('#blai-diff-related-modal .blai-diff-related-title').text('编辑或撤回此处');
-            $('#blai-diff-related-body').html(fragmentDraft
+            const label = fresh && describeSource(change?.source);
+            $('#blai-diff-related-modal .blai-diff-related-title').text(label && !fragmentDraft ? '本句改写来源' : '编辑或撤回此处');
+            const source = label ? `<div class="blai-source-detail">${escapeHtml(label)}</div>` : '';
+            $('#blai-diff-related-body').html(source + (fragmentDraft
                 ? '<label>编辑选中片段<textarea id="blai-fragment-text" class="text_pole" rows="5"></textarea></label><button type="button" id="blai-fragment-save" class="menu_button">保存此处</button><button type="button" id="blai-fragment-restore" class="menu_button">恢复此处原文</button><div id="blai-fragment-status" role="status"></div>'
                 : change?.positionAmbiguous
                     ? '<div role="status">该片段紧挨隐藏内容，无法确定恢复位置，未提供单项编辑。可使用整条撤回。</div>'
-                    : '<div role="status">该片段不是当前最终正文，或记录已变化。请刷新透视，并选择最终净化阶段的片段。</div>');
+                    : '<div role="status">该片段不是当前最终正文，或记录已变化。请刷新透视，并选择最终净化阶段的片段。</div>'));
             if (fragmentDraft) $('#blai-fragment-text').val(fragmentDraft.insertedText);
             $('#blai-diff-related-modal').css('display', 'flex');
             return;

@@ -28,6 +28,7 @@ async function requestGroup(task, group, offset, total) {
             controller.signal.throwIfAborted();
             if (aiSettings.semanticRules?.length) {
                 const result = parseSemanticResponse(raw, group.items, aiSettings.semanticRules);
+                task.inspected = true;
                 for (const [id, names] of result.sources) task.semanticSources.set(id, names);
                 task.rejectedPatches += result.rejectedCount;
                 return result.accepted;

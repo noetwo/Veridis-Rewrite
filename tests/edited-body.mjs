@@ -8,7 +8,8 @@ import { buildAiRewriteTaskCheck, runAiRewriteForMessageNow, cancelAiRewriteTask
 import { applyAcceptedRewrites, applyProgramFallbackRewrites } from '../src/aiRewrite/apply.js';
 import { resolveManualProgramTail } from '../src/aiRewrite/task.js';
 import { writeMessageDiffProgram, writeMessageDiffAiStage, getMessageDiffMeta, setMessageDiffReverted, revertMessageDiffResult, restoreMessageDiffResult } from '../src/diff/messageMeta.js';
-import { renderAiSources } from '../src/diff/compare.js';
+import { renderDiffDocument } from '../src/diff/compare.js';
+import { describeRewrite } from '../src/aiRewrite/summary.js';
 import { captureFragmentEdit, applyFragmentEdit } from '../src/diff/fragmentEdit.js';
 import { getDiffComparisonForMessage } from '../src/diff/state.js';
 import { getMessageDiffBranchKey, setCurrentSwipeText } from '../src/chat/messageBranch.js';
@@ -228,6 +229,10 @@ test('Program fallback on edited source preserves edits, dialogue, counts and ap
     h.assertUntouched();
 });
 
+function renderAiDiff(meta, mode = 'snippet') {
+    return renderDiffDocument([{ section: 'ai', oldText: meta.originalMes, newText: meta.aiMes, aiSources: meta.aiSources }], mode).join('');
+}
+
 test('Difference shows the actual rule names and guarded AI ranges across reload, edits and revert', async () => {
     const original = '他极其认真，极其仔细。她把事实收进小抽屉。灯亮了。';
     const h = harness('object', original);
@@ -250,22 +255,26 @@ test('Difference shows the actual rule names and guarded AI ranges across reload
         ['他极其认真，极其仔细。', '他认真——仔细。', ['Fixture'], ['<记忆>']],
         ['她把事实收进小抽屉。', '她记住了。', [], ['<记忆>']],
     ]);
-    const html = renderAiSources(meta);
+    const html = renderAiDiff(meta);
     assert.match(html, /常规命中 · Fixture \/ 语义补改 · &lt;记忆&gt;/);
-    assert.match(html, /她把事实收进小抽屉。<br>改后　她记住了。/);
-    assert.doesNotMatch(html, /<记忆>|改名后|灯亮了|去掉比喻/);
+    assert.match(html, /data-blai-source="1" title="语义补改 · &lt;记忆&gt;"/);
+    assert.doesNotMatch(html, /<记忆>|改名后|灯亮了|去掉比喻|<details|改后　/);
+    assert.equal(meta.aiRun.mode, 'hybrid');
+    assert.match(describeRewrite(meta.aiRun, meta.aiSources).detail, /常规改写 1 句（含语义 1 句） · 语义补改 1 句/);
     const draft = captureFragmentEdit(h.chat, h.msg, 'program', {
         oldStart: 3, oldEnd: 5, newStart: 3, newEnd: 4, deletedText: '——', insertedText: '，',
     });
     assert.equal(applyFragmentEdit(h.chat, draft, '而且'), true);
-    assert.equal(renderAiSources(h.meta()), html);
+    assert.equal(renderAiDiff(h.meta()), html);
+    assert.deepEqual(h.meta().aiRun, meta.aiRun);
     h.msg.mes += '手改。';
     assert.equal(getDiffComparisonForMessage(1, 'manual').newText, h.msg.mes);
     assert.equal(revertMessageDiffResult(h.msg), true);
     assert.equal(h.msg.mes, original);
     assert.equal(restoreMessageDiffResult(h.msg), true);
     assert.match(h.msg.mes, /手改。$/);
-    assert.equal(renderAiSources(h.meta()), html);
+    assert.equal(renderAiDiff(h.meta()), html);
+    assert.deepEqual(h.meta().aiRun, meta.aiRun);
     h.assertUntouched();
 });
 
@@ -273,11 +282,25 @@ test('AI source ranges skip unchanged targets and account for whole target delet
     const h = harness('main', '极其长。极其短。极其好。'), task = h.build();
     const accepted = new Map(task.items.map((item, index) => [item.id, ['', item.text, '好。'][index]]));
     assert.equal(applyAcceptedRewrites(task, accepted).appliedCount, 2);
-    const html = renderAiSources(h.meta());
-    assert.match(html, /极其长。<br>改后　（删除）/);
-    assert.match(html, /极其好。<br>改后　好。/);
+    const html = renderAiDiff(h.meta());
+    assert.match(html, /data-blai-source="0"[^>]*>极其长。<\/del>/);
+    assert.match(html, /data-blai-source="1"[^>]*>极其<\/del>好。/);
     assert.doesNotMatch(html, /极其短。/);
-    assert.equal(renderAiSources({ ...h.meta(), aiSources: undefined }), '');
+    assert.doesNotMatch(renderAiDiff({ ...h.meta(), aiSources: undefined }), /data-blai-source/);
+});
+
+for (const mode of ['full', 'snippet']) test('recorded AI edits stay on the correct duplicate in ' + mode, () => {
+    const hidden = '<UpdateVariable>secret</UpdateVariable>';
+    const originalMes = hidden + '相同。相同。';
+    const aiMes = hidden + '相同。';
+    const source = { start: hidden.length, end: hidden.length + 3, newStart: hidden.length, newEnd: hidden.length, rules: ['甲'], semantic: [] };
+    const html = renderAiDiff({ originalMes, aiMes, aiSources: [source] }, mode);
+    assert.match(html, new RegExp('data-blai-old-start="' + hidden.length + '"'));
+    assert.match(html, /data-blai-position-ambiguous="true"/);
+    assert.match(html, /data-blai-source="0"/);
+    assert.doesNotMatch(html, /secret|<details/);
+    const invalid = renderAiDiff({ originalMes, aiMes, aiSources: [{ ...source, newStart: -1 }] }, mode);
+    assert.doesNotMatch(invalid, /data-blai-source|secret/);
 });
 
 test('full manual request, valid model response, rebase and native atomic writeback succeed together', async () => {

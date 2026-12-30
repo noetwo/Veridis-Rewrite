@@ -339,6 +339,25 @@
     --blai-diff-stage-background: var(--blai-diff-source-manual-background);
 }
 
+.blai-diff-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 12px;
+    font-size: calc(13px * var(--blai-ui-font-scale, 1));
+    color: var(--text-secondary);
+    margin-bottom: 12px;
+}
+.blai-diff-summary strong { color: var(--text-main); }
+.blai-source-detail {
+    overflow-wrap: anywhere;
+    font-size: calc(14px * var(--blai-ui-font-scale, 1));
+    line-height: 1.65;
+    margin-bottom: 10px;
+}
+#blai-diff-modal-content .blai-diff-change { cursor: pointer; }
+#blai-diff-modal-content .blai-diff-change:focus-visible { outline: 2px solid currentColor; }
+
 .blai-diff-snippet {
     display: block !important;
     line-height: 1.8 !important;

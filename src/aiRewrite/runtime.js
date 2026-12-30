@@ -15,6 +15,7 @@ import { analyzeAiScope, getAiXmlScopeTags, escapeRegExp } from './scope.js';
 import { recordAiRewriteDebug } from './debug.js';
 import { requestRewriteGroups } from './requests.js';
 import { getChatSemanticRules } from './semantic.js';
+import { describeRewrite } from './summary.js';
 import { clearAiRewriteStatusToast, notifyAiRewriteStatus } from './status.js';
 import { redactAiRequestCredentials } from './communicationMonitor.js';
 
@@ -71,11 +72,6 @@ function appendManualPreservedTailNotice(task, message) {
     return notice ? `${message}\n\n${notice}` : message;
 }
 
-function formatAiRewriteCompletionMessage(task, message) {
-    const elapsedSeconds = Math.max(0, Date.now() - task.startedAtMs) / 1000;
-    return appendManualPreservedTailNotice(task, `${message} · 用时 ${elapsedSeconds.toFixed(1)} 秒`);
-}
-
 function automaticEnabled() {
     const ai = getAiSettings();
     return ai.enabled === true && ai.autoTriggerEnabled === true;
@@ -100,25 +96,33 @@ function finish({ task, accepted, error }) {
     if (task.skippedOversized) notices.push(task.skippedOversized + ' 处超出正文或请求长度上限，已跳过');
     if (task.rejectedPatches) notices.push('忽略无效返回 ' + task.rejectedPatches + ' 处');
     if (task.overLimit) notices.push('补改超限，已保留 ' + task.overLimit + ' 处原文');
+    if (accepted) task.aiRun = {
+        mode: task.inspected ? task.aiSettings.semanticMode : task.aiSettings.semanticRules?.length ? 'skipped' : 'precise',
+        partial: !!task.skippedOversized,
+        ms: Math.max(0, Date.now() - task.startedAtMs),
+    };
+    const report = sources => {
+        const { title, detail } = describeRewrite(task.aiRun, sources);
+        notifyAiRewriteStatus(notices.length ? 'warning' : 'success', title,
+            appendManualPreservedTailNotice(task, [detail, ...notices].join(' · ')));
+    };
     if (task.aiSettings.semanticRules?.length && !task.automatic
         && !task.items.some(item => accepted?.has(item.id) && accepted.get(item.id) !== item.text)) {
         // A manual rerun can refer to the retained original. No patch must leave the live revision intact.
-        notifyAiRewriteStatus(error ? 'error' : notices.length ? 'warning' : 'success',
-            error ? '巡检未完成' : '未改动当前消息', [error || '没有可应用的改写', ...notices].join(' · '));
+        if (error) notifyAiRewriteStatus('error', '巡检未完成', error);
+        else report();
         return { status: error ? 'apply-failed' : 'no-change' };
     }
     if (accepted) {
         const result = applyAcceptedRewrites(task, accepted);
         if (result.rejectedCount) {
-            notifyAiRewriteStatus('warning', '部分目标未完成清理',
-                appendManualPreservedTailNotice(task, '已应用 ' + result.appliedCount + ' 处，保留受保护或有回抄风险的内容。'));
+            notices.push('已保留受保护或有回抄风险的内容');
+            report(result.aiSources);
             return { status: 'partial', applyResult: result };
         }
         if (result.committed || result.reason === 'no-text-change') {
             recordAiRewriteDebug('run-success', { generationId: task.generationId, appliedCount: result.appliedCount });
-            const message = result.committed && result.appliedCount ? '已应用 ' + result.appliedCount + ' 个句子改写' : '没有新的 AI 改写';
-            notifyAiRewriteStatus(notices.length ? 'warning' : 'success', notices.length ? '部分巡检结果未应用' : 'AI 改写成功',
-                formatAiRewriteCompletionMessage(task, [message, ...notices].join(' · ')));
+            report(result.aiSources);
             return { status: result.committed ? 'applied' : 'no-change', applyResult: result };
         }
         error = result.reason;

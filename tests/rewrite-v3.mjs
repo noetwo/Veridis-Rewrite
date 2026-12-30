@@ -427,6 +427,29 @@ const memory = '她把他不喝咖啡这件事收进脑中的小抽屉。';
 const patch = { ruleId: 'sem-1', text: '她记住了他不喝咖啡。' };
 const manual = () => runAiRewriteForMessageNow(0, { manual: true });
 
+for (const [mode, input, reply, title, detail] of [
+    ['precise','极其清晰。', { 'hit-1':'清晰。' },'精准改写完成','常规改写 1 句'],
+    ['full','极其清晰。', { 'hit-1':'清晰。' },'全文巡检完成','常规改写 1 句 · 语义补改 0 句'],
+    ['hybrid','极其清晰。'+memory, { 'hit-1':'清晰。', s2:patch },'混合巡检完成','常规改写 1 句 · 语义补改 1 句'],
+    ['full',memory, {},'全文巡检完成','常规改写 0 句 · 语义补改 0 句'],
+    ['full','长'.repeat(1010)+'。', {},'本次未巡检','常规改写 0 句'],
+    ['full','长'.repeat(1010)+'。'+memory, {s2:patch},'全文巡检部分完成','常规改写 0 句 · 语义补改 1 句'],
+]) test('completion reports actual activity: '+title+' '+detail, async t => {
+    const messages = [];
+    const notify = (text, label) => { messages.push({text,label}); };
+    globalThis.toastr = {success:notify,warning:notify,error:notify,info(){}};
+    t.after(() => {delete globalThis.toastr;});
+    inspect(mode, JSON.stringify(reply));
+    settings.aiRewrite.maxContextChars = 1000;
+    chat.push({is_user:false,mes:'<content>'+input+'</content>'});
+    await manual();
+    assert.equal(prompts.length,title==='本次未巡检'?0:1);
+    assert.equal(messages.at(-1).label,title);
+    assert.ok(messages.at(-1).text.startsWith(detail),messages.at(-1).text);
+    assert.match(messages.at(-1).text,/用时 \d+\.\d 秒/);
+    if(mode==='precise')assert.doesNotMatch(messages.at(-1).text,/语义/);
+});
+
 for (const mode of ['precise', 'hybrid', 'full']) {
     test(mode + ': only full inspects zero AI hits, including program-only messages', async () => {
         inspect(mode, JSON.stringify({ s1: patch }));

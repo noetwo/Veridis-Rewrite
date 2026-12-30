@@ -136,6 +136,7 @@ function applyRewritePlan(task, selectedReplacements, mode) {
         originalMes: originalText,
         aiMes: mode === 'ai' ? composition.text : null,
         aiSources,
+        aiRun: mode === 'ai' ? task.aiRun : undefined,
         programMes: programText,
         reverted: false,
     };
@@ -150,6 +151,7 @@ function applyRewritePlan(task, selectedReplacements, mode) {
         originalText,
         aiText: mode === 'ai' ? composition.text : null,
         aiSources,
+        aiRun: desiredStage.aiRun,
         programText,
         finalText,
         previousMeta: previous,
@@ -171,6 +173,7 @@ function applyRewritePlan(task, selectedReplacements, mode) {
     });
     return {
         appliedCount,
+        aiSources,
         rejectedCount: rejectedCopies.length + protectedItemIds.size,
         protectedCount: protectedItemIds.size,
         committed: true,

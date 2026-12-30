@@ -11,26 +11,41 @@ export function escapeHtml(value = '') {
         .replace(/'/g, '&#39;');
 }
 
-export function renderAiSources({ originalMes, aiMes, aiSources }) {
-    if (!Array.isArray(aiSources) || typeof aiMes !== 'string') return '';
-    const rows = [];
-    for (const source of aiSources) {
-        const { start, end, newStart, newEnd, rules, semantic } = source || {};
-        if (![start, end, newStart, newEnd].every(Number.isInteger)
-            || start < 0 || end <= start || end > originalMes.length
-            || newStart < 0 || newEnd < newStart || newEnd > aiMes.length) continue;
-        const labels = [];
-        for (const [label, names] of [['常规命中', rules], ['语义补改', semantic]]) {
-            if (!Array.isArray(names)) continue;
-            const text = names.filter(name => typeof name === 'string').join('、');
-            if (text) labels.push(label + ' · ' + escapeHtml(text));
-        }
-        if (!labels.length) continue;
-        const before = escapeHtml(omitVariableUpdates(originalMes.slice(start, end)));
-        const after = escapeHtml(omitVariableUpdates(aiMes.slice(newStart, newEnd)));
-        rows.push(`<li><strong>${labels.join(' / ')}</strong><br>原文　${before}<br>改后　${after || '（删除）'}</li>`);
+export function describeSource(source) {
+    const labels = [];
+    for (const [label, names] of [['常规命中', source?.rules], ['语义补改', source?.semantic]]) {
+        if (!Array.isArray(names)) continue;
+        const text = names.filter(name => typeof name === 'string').join('、');
+        if (text) labels.push(label + ' · ' + text);
     }
-    return rows.length ? `<details class="blai-diff-snippet"><summary>AI 改写来源（${rows.length} 处）</summary><ol>${rows.join('')}</ol></details>` : '';
+    return labels.join(' / ');
+}
+
+// Anchor a recorded AI rewrite before diffing so a repeated phrase cannot move an edit into a different sentence.
+function recordedOperations({ section, oldText, newText, aiSources }, oldProjection, newProjection) {
+    if (section !== 'ai' || !Array.isArray(aiSources) || !aiSources.length) return null;
+    const result = [];
+    let oldPos = 0, newPos = 0;
+    for (const [index, source] of aiSources.entries()) {
+        const { start, end, newStart, newEnd } = source || {};
+        if (![start, end, newStart, newEnd].every(Number.isInteger)
+            || start < oldPos || end <= start || end > oldText.length
+            || newStart < newPos || newEnd < newStart || newEnd > newText.length) return null;
+        const gap = oldText.slice(oldPos, start);
+        if (gap !== newText.slice(newPos, newStart)) return null;
+        if (gap) result.push({ type: 'equal', text: omitVariableUpdates(gap) });
+        const before = oldText.slice(start, end), after = newText.slice(newStart, newEnd);
+        if (!oldProjection.spans.some(s => start >= s.sourceStart && end <= s.sourceStart + s.end - s.start)
+            || (after && !newProjection.spans.some(s => newStart >= s.sourceStart && newEnd <= s.sourceStart + s.end - s.start))) return null;
+        const sourceLabel = describeSource(source);
+        for (const operation of getTextDiffOperations(before, after)) result.push({ ...operation, sourceIndex: index, sourceLabel });
+        oldPos = end;
+        newPos = newEnd;
+    }
+    const tail = oldText.slice(oldPos);
+    if (tail !== newText.slice(newPos)) return null;
+    if (tail) result.push({ type: 'equal', text: omitVariableUpdates(tail) });
+    return result;
 }
 
 function pushDiffOperation(operations, type, text = '') {
@@ -150,6 +165,10 @@ function renderDiffOperation(operation, section) {
         ['oldStart', 'oldEnd', 'newStart', 'newEnd'].forEach((key) => {
             if (Number.isFinite(Number(operation[key]))) attrs.push(`data-blai-${key.replace(/[A-Z]/g, m => `-${m.toLowerCase()}`)}="${Number(operation[key])}"`);
         });
+        if (operation.sourceLabel) {
+            attrs.push(`data-blai-source="${operation.sourceIndex}" title="${escapeHtml(operation.sourceLabel)}"`);
+        }
+        attrs.push('tabindex="0" role="button"');
         if (operation.positionAmbiguous) attrs.push('data-blai-position-ambiguous="true"');
         return `<${tag} ${attrs.join(' ')}>${escapeHtml(operation.text)}</${tag}>`;
     }
@@ -186,7 +205,8 @@ function getDifferencePairOperations(pair) {
         { projection: newProjection, prefix: 'new', skip: 'delete', index: 0, offset: 0 },
     ];
     const runs = [];
-    for (const operation of getTextDiffOperations(oldProjection.text, newProjection.text)) {
+    const edits = recordedOperations(pair, oldProjection, newProjection) ?? getTextDiffOperations(oldProjection.text, newProjection.text);
+    for (const operation of edits) {
         let cursor = 0;
         while (cursor < operation.text.length) {
             let length = operation.text.length - cursor;

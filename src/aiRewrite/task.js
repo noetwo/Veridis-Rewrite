@@ -221,7 +221,10 @@ export function buildAiRewriteTaskCheck(payload, options = {}) {
         claimedMeta: previous, rebaseFromCurrentText, generationId: session?.generationId || '',
         scheduleSource: automatic ? payload.source : 'manual',
     };
-    if (semanticRules.length) task.aiSettings.semanticRules = semanticRules;
+    if (semanticRules.length) {
+        task.aiSettings.semanticRules = semanticRules;
+        task.aiSettings.semanticMode = ai.semanticMode;
+    }
     if (session) session.contentIdentity = { branchKey };
     recordAiRewriteDebug('task-ready', {
         index, branchKey, generationId: task.generationId, segmentCount: scope.segments.length,
