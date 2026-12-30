@@ -20,23 +20,23 @@ export const CLIENT_VERSION='Luker:fixture',streamingProcessor=null;
 export function saveSettingsDebounced(){window.counts.settingsSaves++}
 export async function saveChat(){window.counts.chatSaves++}
 window.host={chat,eventSource,eventTypes:event_types,chatId:'fixture',characters:[{name:'Fixture'}],characterId:0,chatMetadata:{},getCurrentChatId:()=> 'fixture',getRequestHeaders:()=>({}),saveChat,updateMessageBlock(){}};`;
-const extensionsStub=`import {defaultSettings,extensionName} from '${prefix}src/settings/defaults.js';
-export const extension_settings={[extensionName]:structuredClone(defaultSettings)};
-Object.assign(extension_settings[extensionName],{logLevel:0,showComposerAiRewriteButton:false});
-extension_settings[extensionName].aiRewrite.autoTriggerEnabled=false;
+const extensionsStub=`const extensionName='ultimate_purifier_ai_rewrite';
+export const extension_settings={[extensionName]:{logLevel:0,showComposerAiRewriteButton:false,guidedTourSeen:{main:true,deepClean:true},aiRewrite:{enabled:true,autoTriggerEnabled:false}}};
 export const extensionTypes={'third-party/Veridis-Rewrite':'local'},extensionNames=['third-party/Veridis-Rewrite'];
 export const getContext=()=>window.host;
-export async function renderExtensionTemplateAsync(){return await(await fetch('${prefix}templates/purifier.html')).text()}
+export async function renderExtensionTemplateAsync(dir,id,data){return (await(await fetch('/scripts/extensions/'+dir+'/'+id+'.html')).text()).replace('{{logoUrl}}',data.logoUrl)}
 export async function getExtensionManifest(){return await(await fetch('${prefix}manifest.json')).json()}
 window.settings=extension_settings[extensionName];`;
-const html=`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/luker-style.css"><link rel="stylesheet" href="${prefix}style.css">
+const html=`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/luker-style.css">
 <style>html,body{width:100%;height:100%;margin:0}#sheld{position:absolute;top:0;left:24.5%;width:51%;height:100vh}#chat{overflow:auto;height:80vh}@media(max-width:600px){#sheld{left:0;width:100%}}</style>
 <body><div id="extensions_settings"></div><div id="data_bank_wand_container"></div><div id="sheld"><div id="chat"></div><textarea id="send_textarea"></textarea></div>
 <script>window.counts={chatSaves:0,settingsSaves:0,rectReads:0,layoutCallbacks:0,resizeCallbacks:0,mutations:0};const nativeRect=Element.prototype.getBoundingClientRect;Element.prototype.getBoundingClientRect=function(){if(this.id==='sheld')counts.rectReads++;return nativeRect.call(this)};
 const MO=MutationObserver;window.MutationObserver=class extends MO{constructor(fn){super((records,self)=>{counts.mutations++;if(records.some(r=>r.type==='attributes'&&['blai-purifier-popup','sheld'].includes(r.target.id)||r.target===document.body))counts.layoutCallbacks++;fn(records,self)})}};
 const RO=ResizeObserver;window.ResizeObserver=class extends RO{constructor(fn){super((entries,self)=>{counts.resizeCallbacks++;fn(entries,self)})}};
 window.LukerAndroid={};window.TavernHelper={generateRaw(){throw Error('unexpected model call')}};</script><script src="/jquery.js"></script>
-<script type="module">await import('${prefix}index.js');window.imported=true;</script>`;
+<script type="module">const manifest=await(await fetch('${prefix}manifest.json')).json();
+const sheet=document.createElement('link');sheet.rel='stylesheet';sheet.href='${prefix}'+manifest.css;document.head.append(sheet);
+await import('${prefix}'+manifest.js);window.imported=true;</script>`;
 const requests=[],results=[];
 const server=http.createServer((req,res)=>{
  const url=new URL(req.url,'http://fixture'), version=url.searchParams.get('version')||req.headers.cookie?.match(/version=([^;]+)/)?.[1]||'original';
@@ -52,13 +52,70 @@ const server=http.createServer((req,res)=>{
  else if(url.pathname.startsWith('/api/')){requests.push({version,path:url.pathname,method:req.method});type='application/json';body=JSON.stringify({currentCommitHash:'46182c691688360ee698f3d9d44b46fbfb057d64',revision:1,data:{}})}
  else if(url.pathname.startsWith(prefix)){
   const file=path.resolve(root,url.pathname.slice(prefix.length));if(!file.startsWith(root+path.sep)||!fs.existsSync(file)||!fs.statSync(file).isFile()){res.writeHead(404);return res.end()}
-  body=fs.readFileSync(file);type=file.endsWith('.css')?'text/css':file.endsWith('.html')?'text/html':file.endsWith('.json')?'application/json':type;
+  body=fs.readFileSync(file);type=file.endsWith('.css')?'text/css':file.endsWith('.html')?'text/html':file.endsWith('.json')?'application/json':file.endsWith('.png')?'image/png':type;
+  res.setHeader('Cache-Control',file.endsWith('manifest.json')?'no-cache':'public, max-age=14400');
  }else {res.writeHead(404);return res.end()}
  res.setHeader('Content-Type',type);res.end(body);
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const browser=await chromium.launch({headless:true,executablePath:process.env.BLAI_TEST_CHROME || undefined});
 try{
+ const warm=await browser.newPage({viewport:{width:390,height:844}});
+ warm.setDefaultTimeout(7000);
+ const warmErrors=[];
+ warm.on('pageerror',error=>warmErrors.push(error.message));
+ const visit=async version=>{
+  await warm.goto('http://127.0.0.1:'+server.address().port+'/?version='+version,{waitUntil:'networkidle'});
+  await warm.waitForFunction(()=>window.imported&&document.querySelector('#blai-tools-version-content')?.textContent.trim(),null,{timeout:10000});
+ };
+ await visit('original');
+ await visit('candidate');
+ await warm.evaluate(()=>document.getElementById('blai-wand-btn-panel').click());
+ await warm.locator('#blai-semantic-tab').click();
+ await warm.locator('#blai-semantic-examples').click();
+ assert.equal(await warm.locator('.blai-semantic-row').count(),6);
+ assert.equal(await warm.locator('#blai-regular-tools').isVisible(),false);
+ assert.equal(await warm.locator('#blai-semantic-list').evaluate(el=>getComputedStyle(el).display),'grid');
+ await warm.locator('#blai-close-btn').click();
+ await warm.evaluate(async()=>{
+  window.calls=0;
+  Object.assign(settings.aiRewrite,{apiKey:'fixture',baseUrl:'https://fixture.invalid',model:'stub',semanticMode:'full',xmlScopeTag:'content'});
+  settings.rules=[{name:'动作',subRules:[{remark:'速度修饰',mode:'text',rewriteMode:'ai',targets:['慢条斯理'],aiPromptTemplate:'去掉修饰'}]}];
+  const original='<content>他慢条斯理地转动钥匙。她把事实收进小抽屉。灯亮了。</content>';
+  host.chat.push({mes:original,is_user:false,swipe_id:1,swipes:['另一条回复',original],extra:{}});
+  document.getElementById('chat').innerHTML='<div class="mes" mesid="0"><div class="mes_text"></div><div class="mes_buttons"></div></div>';
+  window.TavernHelper.generateRaw=async()=>{
+   window.calls++;
+   return JSON.stringify({'hit-1':'他转动钥匙。',s2:{ruleId:'example-memory',text:'她记住了。'}});
+  };
+  await host.eventSource.emit('CHAT_CHANGED','fixture');
+  document.querySelector('#chat .blai-diff-btn-top').click();
+ });
+ await warm.locator('#blai-diff-ai-rewrite').click();
+ const content=warm.locator('#blai-diff-modal-content');
+ const summary=content.locator('.blai-diff-summary');
+ assert.match(await summary.innerText(),/全文巡检完成[\s\S]*常规改写 1 句 · 语义补改 1 句/);
+ assert.equal(await content.locator('details').count(),0);
+ assert.equal(await content.locator('.blai-diff-snippet').count(),2);
+ await content.locator('[data-blai-source="0"]').first().click();
+ assert.match(await warm.locator('#blai-diff-related-body').innerText(),/常规命中 · 速度修饰/);
+ assert.ok(await warm.locator('#blai-fragment-restore').isVisible());
+ await warm.locator('#blai-diff-related-close').click();
+ await warm.locator('#blai-diff-mode-toggle').click();
+ await content.locator('.blai-diff-full-text').waitFor();
+ await warm.locator('#blai-diff-menu-toggle').click();
+ await warm.locator('#blai-diff-related-mode-toggle').click();
+ await content.locator('[data-blai-source="1"]').first().press('Enter');
+ assert.match(await warm.locator('#blai-diff-related-body').innerText(),/语义补改 · 记忆收纳/);
+ await warm.locator('#blai-diff-related-close').click();
+ await warm.locator('#blai-diff-revert-toggle').click();
+ await content.getByText(/已撤回净化/).waitFor();
+ await warm.locator('#blai-diff-revert-toggle').click();
+ await summary.waitFor();
+ assert.deepEqual(await warm.evaluate(()=>[calls,...host.chat[0].swipes]),[1,'另一条回复','<content>他转动钥匙。她记住了。灯亮了。</content>']);
+ assert.deepEqual(warmErrors,[]);
+ await warm.close();
+ console.log('PASS four-hour cache upgrade, one generation, recorded sources, fragment controls, undo, restore and Swipe isolation');
  for(const version of Object.keys(roots)){
   const context=await browser.newContext({viewport:{width:360,height:744},isMobile:true,hasTouch:true});
   await context.route('https://**/*',route=>route.fulfill({contentType:'application/json',body:JSON.stringify({version:'3.5',update_note:'fixture',object:{sha:'46182c691688360ee698f3d9d44b46fbfb057d64'}})}));

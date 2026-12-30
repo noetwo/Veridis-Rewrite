@@ -14,6 +14,10 @@ export function resolveExtensionIdentity(moduleUrl) {
     const scriptPath = decodeURIComponent(pathname.slice(markerIndex + extensionsPathMarker.length));
     const pathSegments = scriptPath.split('/').filter(Boolean);
     pathSegments.pop(); // index.js
+    const release = pathSegments.length >= 3 && pathSegments.at(-2) === 'release'
+        && /^\d+\.\d+(?:\.\d+)?-[a-f0-9]{12}$/.test(pathSegments.at(-1));
+    const templateDirectory = release ? pathSegments.join('/') : null;
+    if (release) pathSegments.splice(-2);
     if (!pathSegments.length) {
         throw new Error(`Unable to resolve the SillyTavern extension identifier from ${moduleUrl}.`);
     }
@@ -22,6 +26,6 @@ export function resolveExtensionIdentity(moduleUrl) {
     return {
         externalId,
         folderName: pathSegments.at(-1),
-        templateDirectory: `${externalId}/templates`,
+        templateDirectory: templateDirectory ?? `${externalId}/templates`,
     };
 }

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { initAppContext } from '../src/host/appContext.js';
+import { createHash } from 'node:crypto';
+import { resolveExtensionIdentity } from '../src/host/extensionIdentity.js';
 import { bindUpdateStatusEvents, initializeUpdateStatus } from '../src/update/status.js';
 
 class Element {
@@ -40,6 +42,24 @@ function fixture(readExtensionManifest) {
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test('发布清单为主程序、Worker、模板和样式选择同一版本目录', () => {
+    const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
+    const manifest = JSON.parse(read('manifest.json'));
+    const dir = manifest.js.slice(0, -'/index.js'.length);
+    const files = Object.fromEntries(['index.js','worker.js','purifier.html','style.css'].map(file => [file, read(dir + '/' + file)]));
+    const digest = createHash('sha256').update(JSON.stringify(files)).digest('hex').slice(0, 12);
+    assert.equal(dir, 'release/' + manifest.version + '-' + digest);
+    assert.equal(manifest.css, dir + '/style.css');
+    assert.equal(files['purifier.html'], read('templates/purifier.html'));
+    assert.ok(files['index.js'].includes('../../vendor/sql.js/sql-wasm.wasm'));
+    assert.ok(!files['style.css'].includes('@import'));
+    const root = 'https://fixture.invalid/scripts/extensions/third-party/custom-folder/';
+    const id = resolveExtensionIdentity(root + manifest.js);
+    assert.equal(id.externalId, 'third-party/custom-folder');
+    assert.equal(id.templateDirectory, id.externalId + '/' + dir);
+    assert.equal(resolveExtensionIdentity(root + 'index.js').templateDirectory, id.externalId + '/templates');
+});
 
 test('版本区只读取本地 manifest，显示版本和更新说明，不联网', async () => {
     let readId = '';

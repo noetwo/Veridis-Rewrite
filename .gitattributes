@@ -1,1 +1,3 @@
 * text=auto eol=lf
+release/** linguist-generated=true
+release/*/index.js whitespace=-blank-at-eol
