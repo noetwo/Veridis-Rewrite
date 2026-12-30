@@ -6,9 +6,6 @@ import { defaultSettings, defaultAiRewriteSettings, extensionName } from '../src
 import { applyPresetByName, applyCharacterPresetBinding, hasActivePresetUnsavedChanges } from '../src/presets/application.js';
 import { bindPresetEvents, buildPresetExportPayload } from '../src/presets/events.js';
 import { buildPresetEntry, normalizeSemanticRules } from '../src/presets/model.js';
-import { generalPreset, generalPresetName } from '../src/presets/general219.js';
-import { compileProcessors } from '../src/rules/engine.js';
-import { collectAiMatches } from '../src/aiRewrite/matching.js';
 import { migrateOldData } from '../src/settings/migration.js';
 import { presetsRuntimeState } from '../src/presets/state.js';
 
@@ -198,81 +195,4 @@ test('semantic IDs remain unique and stable after normalization and invalid mode
     settings.aiRewrite.semanticMode = 'other';
     migrateOldData();
     assert.equal(settings.aiRewrite.semanticMode, 'precise');
-});
-
-const loadBuiltIn = () => handlers.get('click:#blai-preset-builtin')();
-
-test('built-in copy contains the full 2.19 rules without connection settings and uses the two default prompts', () => {
-    const previous = structuredClone(settings.presets);
-    const data = structuredClone(generalPreset);
-    loadBuiltIn();
-    assert.equal(settings.activePreset, '通用 2.19');
-    assert.deepEqual(settings.presets[generalPresetName], buildPresetEntry(data.rules, data.aiRewrite, data.semanticRules));
-    assert.deepEqual(settings.rules, data.rules);
-    assert.deepEqual(settings.semanticRules, data.semanticRules);
-    assert.deepEqual(settings.presets.旧, previous.旧);
-    assert.deepEqual(settings.aiRewrite, initialAi);
-    assert.equal(settings.rules.length, 19);
-    const subs = settings.rules.flatMap(r => r.subRules);
-    assert.equal(subs.length, 85);
-    assert.equal(subs.flatMap(s => s.targets).length, 153);
-    assert.equal(subs.filter(s => s.rewriteMode === 'program').length, 8);
-    assert.equal(new Set(settings.semanticRules.map(r => r.id)).size, 9);
-    assert.equal(settings.semanticRules.filter(r => r.enabled).length, 9);
-    const warnings = [];
-    compileProcessors(settings.rules.map(r => ({ ...r, enabled: true, subRules: r.subRules.map(s => ({ ...s, enabled: true })) })),
-        { warn: message => warnings.push(message) });
-    assert.deepEqual(warnings, []);
-    assert.doesNotMatch(JSON.stringify(data), /"apiKey"|"baseUrl"|"model"|"apiPresets"|"semanticMode"/);
-    assert.equal(data.aiRewrite.promptTemplate, defaultAiRewriteSettings.promptTemplate);
-    assert.equal(data.aiRewrite.semanticPromptTemplate, defaultAiRewriteSettings.semanticPromptTemplate);
-    for (const key of ['{{annotatedSource}}', '{{rewriteRulesJson}}']) assert.equal(data.aiRewrite.promptTemplate.split(key).length, 2);
-    const text = '<content>下了死命令，随后死命拉门。</content>';
-    assert.deepEqual(collectAiMatches(text, settings, settings.aiRewrite).map(m => m.start), [text.lastIndexOf('死命')]);
-    loadBuiltIn();
-    assert.equal(Object.keys(settings.presets).length, 3);
-    settings.rules[0].name = '编辑后';
-    settings.semanticRules[0].enabled = false;
-    assert.deepEqual(generalPreset, data);
-    assert.deepEqual(settings.presets[generalPresetName].rules, data.rules);
-});
-
-test('one-click load keeps same-name edits, saves pending work on approval and reuses the intact numbered copy', () => {
-    loadBuiltIn();
-    settings.rules[0].name = '自己改的规则';
-    settings.semanticRules[0].instruction = '自定义指令';
-    const before = structuredClone(settings);
-    globalThis.confirm = () => false;
-    loadBuiltIn();
-    assert.deepEqual(settings, before);
-    globalThis.confirm = () => true;
-    loadBuiltIn();
-    assert.equal(settings.activePreset, generalPresetName + ' (2)');
-    assert.equal(settings.presets[generalPresetName].rules[0].name, '自己改的规则');
-    assert.equal(settings.presets[generalPresetName].semanticRules[0].instruction, '自定义指令');
-    assert.deepEqual(settings.rules, generalPreset.rules);
-    assert.deepEqual(settings.semanticRules, generalPreset.semanticRules);
-    Object.assign(settings, JSON.parse(JSON.stringify(settings)));
-    migrateOldData();
-    applyPresetByName('旧', { skipRender: true });
-    loadBuiltIn();
-    assert.equal(settings.activePreset, generalPresetName + ' (2)');
-    assert.equal(Object.keys(settings.presets).length, 4);
-});
-
-test('one-click load preserves temporary rules and semantic-only drafts or cancels without switching', () => {
-    settings.activePreset = '';
-    settings.rules = [];
-    settings.semanticRules = [{ ...semantic }];
-    settings.presets.临时规则 = settings.presets.旧;
-    const before = structuredClone(settings);
-    globalThis.confirm = () => false;
-    loadBuiltIn();
-    assert.deepEqual(settings, before);
-    globalThis.confirm = () => true;
-    loadBuiltIn();
-    assert.equal(settings.activePreset, generalPresetName);
-    assert.deepEqual(settings.presets['临时规则 (2)'].semanticRules, [semantic]);
-    assert.deepEqual(settings.presets.临时规则, before.presets.临时规则);
-    assert.deepEqual(settings.aiRewrite, initialAi);
 });

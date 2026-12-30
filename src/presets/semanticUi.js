@@ -2,8 +2,15 @@ import { getActiveSemanticRules } from '../aiRewrite/semantic.js';
 import { getAppContext } from '../host/appContext.js';
 import { showToast } from '../ui/notifications.js';
 import { getPresetAiRewriteSettings, normalizeSemanticRules } from './model.js';
-import { generalPreset } from './general219.js';
-import { builtInPromptVersion, defaultAiRewriteSettings } from '../settings/defaults.js';
+
+const examples = [
+    ['memory', '叙事比喻', '记忆收纳', '旁白把记忆写成归档、收纳或机械操作时，直述人物记住的事实。保留真实的存取、整理和档案操作。'],
+    ['emotion', '重复解释', '动作重复解释情绪', '动作已写明情绪时，删去紧接着重复解释该情绪的身体反应。保留唯一的情绪线索、转折和影响后续的动作。'],
+    ['dialogue', '重复解释', '复述台词', '旁白只把上一句台词换词重复一遍时，去掉复述。保留台词、说话人、言外之意和新信息。'],
+    ['force', '动作修饰', '用力套话', '在动作已体现力度时，删去狠命、死命等同义的多余用力修饰。保留决定动作结果的程度和真实命令。'],
+    ['pause', '动作修饰', '停顿叠写', '同一处停顿被多个近义短语反复描写时，只保留最具体的一处。保留有先后区别的动作、时长和节奏变化。'],
+    ['silence', '叙事比喻', '沉默实体化', '旁白把沉默写成有重量、质地或流动的物体时，直述谁没有说话。主语不明时不要猜测，保留真实的物理变化。'],
+].map(([id, group, name, instruction]) => ({ id: 'example-' + id, group, name, instruction, enabled: true }));
 
 function showRule(settings) {
     const id = $('#blai-semantic-list').val();
@@ -62,7 +69,7 @@ export function bindSemanticSettings(settings) {
         $('#blai-semantic-name').trigger('focus');
     });
     $(document).off('click', '#blai-semantic-examples').on('click', '#blai-semantic-examples', () => {
-        const added = generalPreset.semanticRules.filter(example => !settings.semanticRules.some(rule =>
+        const added = examples.filter(example => !settings.semanticRules.some(rule =>
             rule.id === example.id || rule.instruction.trim() === example.instruction));
         if (!added.length) return showToast('示例已在清单中');
         settings.semanticRules.push(...normalizeSemanticRules(added));
@@ -88,17 +95,15 @@ export function bindSemanticSettings(settings) {
             saveSettingsDebounced();
         }
     });
-    $(document).off('click', '#blai-prompt-compare').on('click', '#blai-prompt-compare', () => comparePrompts(settings, { manual: true }));
-    $(document).off('click', '#blai-prompt-default').on('click', '#blai-prompt-default', () => comparePrompts(settings, { manual: true, builtIn: true }));
+    $(document).off('click', '#blai-prompt-compare').on('click', '#blai-prompt-compare', () => comparePresetPrompts(settings, true));
 }
 
-export function comparePrompts(settings, { manual = false, builtIn = false } = {}) {
-    if (builtIn && !manual && settings.promptUpdateSeen === builtInPromptVersion) return false;
+export function comparePresetPrompts(settings, manual = false) {
     const dialog = globalThis.document?.querySelector?.('#blai-prompt-dialog');
     const name = settings.activePreset;
-    const entry = settings.presets?.[name];
-    const stored = builtIn ? defaultAiRewriteSettings : getPresetAiRewriteSettings(entry);
-    if (!dialog || dialog.open || !stored) return false;
+    const entry = settings.presets[name];
+    const stored = getPresetAiRewriteSettings(entry);
+    if (!dialog || !stored) return;
     const ai = settings.aiRewrite;
     const changed = [];
     const promptFields = { promptTemplate: '精准提示词', semanticPromptTemplate: '巡检补充要求' };
@@ -113,7 +118,7 @@ export function comparePrompts(settings, { manual = false, builtIn = false } = {
         while (line < left.length && left[line] === right[line]) line++;
         if (line === left.length && line === right.length) continue;
         if (next !== undefined) changed.push(key);
-        for (const [source, text] of [['当前全局', current], [builtIn ? '新版内置' : '预设', next]]) {
+        for (const [source, text] of [['当前全局', current], ['预设', next]]) {
             const field = document.createElement('label');
             field.textContent = source + ' · ' + label + (next === undefined ? '' : `（首处差异在第 ${line + 1} 行）`);
             const input = document.createElement('textarea');
@@ -126,33 +131,27 @@ export function comparePrompts(settings, { manual = false, builtIn = false } = {
         }
     }
     if (!fields.childElementCount) {
-        if (manual) showToast(builtIn ? '已在使用新版内置提示词' : '当前全局与预设提示词相同');
-        return false;
+        if (manual) showToast('当前全局与预设提示词相同');
+        return;
     }
-    if (!manual && !changed.length) return false;
-    $('#blai-prompt-dialog-title').text(builtIn ? `词汇映射 ${builtInPromptVersion} · 更换全局提示词？`
-        : `提示词对比 · ${name}（预设协议 ${stored.promptProtocolVersion}）`);
-    $('#blai-prompt-description').text(builtIn
-        ? '新版更强调保留台词原话、否定含义和动作先后。只更换下方有差异的全局提示词，规则集和接口设置不变。以后可在 AI 页重新选择。'
-        : '下方只列出有差异的提示词。普通聊天使用全局设置，深度净化使用所选预设。同步不会修改连接、参数或开关。');
-    $('#blai-prompt-use').text(builtIn ? '使用新版提示词' : '使用预设提示词').prop('disabled', !changed.length);
-    $('#blai-prompt-write').prop('hidden', builtIn || !manual);
+    if (!manual && !changed.length) return;
+    $('#blai-prompt-dialog-title').text(`提示词对比 · ${name}（预设协议 ${stored.promptProtocolVersion}）`);
+    $('#blai-prompt-use').prop('disabled', !changed.length);
+    $('#blai-prompt-write').prop('hidden', !manual);
     dialog.returnValue = '';
     dialog.onclose = () => {
-        if (!builtIn && (settings.activePreset !== name || settings.presets[name] !== entry)) return;
-        if (builtIn && ['keep', 'use'].includes(dialog.returnValue)) settings.promptUpdateSeen = builtInPromptVersion;
+        if (settings.activePreset !== name || settings.presets[name] !== entry) return;
         if (dialog.returnValue === 'use') {
             for (const key of changed) settings.aiRewrite[key] = stored[key];
             $('#blai-ai-prompt, #blai-ai-prompt-expanded').val(settings.aiRewrite.promptTemplate);
             $('#blai-ai-semantic-prompt').val(settings.aiRewrite.semanticPromptTemplate);
-        } else if (!builtIn && manual && dialog.returnValue === 'write') {
+        } else if (dialog.returnValue === 'write') {
             for (const key of Object.keys(promptFields)) entry.aiRewrite[key] = ai[key];
             entry.aiRewrite.promptProtocolVersion = ai.promptProtocolVersion;
-        } else if (!builtIn || dialog.returnValue !== 'keep') return;
+        } else return;
         getAppContext().saveSettingsDebounced();
-        if (dialog.returnValue !== 'keep') showToast(dialog.returnValue === 'use' ? '已更新全局提示词' : '已更新预设提示词');
+        showToast(dialog.returnValue === 'use' ? '已更新全局提示词' : '已更新预设提示词');
     };
     dialog.showModal();
-    dialog.scrollTop = fields.scrollTop = 0;
-    return true;
+    dialog.scrollTop = 0;
 }

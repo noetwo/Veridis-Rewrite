@@ -353,7 +353,7 @@ try {
     await page.locator('#blai-semantic-rules > summary').click();
     await page.locator('#blai-semantic-examples').click();
     assert.equal(await page.locator('#blai-semantic-list').inputValue(), 'example-memory');
-    assert.match(await page.locator('#blai-semantic-status').textContent(), /9 条/);
+    assert.match(await page.locator('#blai-semantic-status').textContent(), /6 条/);
     await page.locator('#blai-ai-semantic-prompt').fill('保留叙事视角');
     for (const width of [1440, 390]) {
         await page.setViewportSize({ width, height: 900 });
@@ -370,10 +370,10 @@ try {
         check(width + ': semantic list loads, groups, edits and retains instructions');
     }
     await page.locator('#blai-semantic-add').click();
-    assert.equal(await page.evaluate(() => fixture.settings.semanticRules.length), 10);
+    assert.equal(await page.evaluate(() => fixture.settings.semanticRules.length), 7);
     page.once('dialog', d => d.accept());
     await page.locator('#blai-semantic-delete').click();
-    assert.equal(await page.evaluate(() => fixture.settings.semanticRules.length), 9);
+    assert.equal(await page.evaluate(() => fixture.settings.semanticRules.length), 6);
     await page.evaluate(() => { fixture.shell.showResponsivePage('overview'); });
     await page.locator('#blai-preset-select').selectOption('新规则集');
     await page.evaluate(() => { fixture.shell.showResponsivePage('ai'); });
@@ -388,46 +388,6 @@ try {
     assert.equal(await page.evaluate(() => fixture.settings.aiRewrite.semanticPromptTemplate), '保留叙事视角');
     assert.equal(await page.evaluate(() => fixture.settings.aiRewrite.temperature), 0.73);
     check('preset comparison applies only supplied prompts and supports keeping the current version');
-    const offerUpdate = () => page.evaluate(async () => {
-        const { comparePrompts } = await import('/src/presets/semanticUi.js');
-        return comparePrompts(fixture.settings, { builtIn: true });
-    });
-    assert.equal(await offerUpdate(), true);
-    assert.equal(await page.locator('#blai-prompt-write').isVisible(), false);
-    assert.equal(await page.locator('#blai-prompt-use').innerText(), '使用新版提示词');
-    await page.locator('#blai-prompt-keep').click();
-    await page.waitForFunction(() => fixture.settings.promptUpdateSeen);
-    assert.equal(await offerUpdate(), false);
-    assert.equal(await page.locator('#blai-ai-prompt').inputValue(), '不覆盖');
-    assert.equal(await page.locator('#blai-ai-semantic-prompt').inputValue(), '保留叙事视角');
-    await page.locator('#blai-prompt-default').click();
-    const promptDialog = page.locator('#blai-prompt-dialog');
-    assert.equal(await promptDialog.locator('textarea').count(), 4);
-    assert.equal(await promptDialog.evaluate(el => el.scrollWidth - el.clientWidth), 0);
-    assert.ok(await page.locator('#blai-prompt-use').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
-    await page.screenshot({ path: path.join(output, 'prompt-update-390.png') });
-    await page.locator('#blai-prompt-use').click();
-    await page.waitForFunction(() => fixture.settings.aiRewrite.promptTemplate !== '不覆盖');
-    const defaults = await page.evaluate(async () => (await import('/src/settings/defaults.js')).defaultAiRewriteSettings);
-    assert.equal(await page.locator('#blai-ai-prompt').inputValue(), defaults.promptTemplate);
-    assert.equal(await page.locator('#blai-ai-prompt-expanded').inputValue(), defaults.promptTemplate);
-    assert.equal(await page.locator('#blai-ai-semantic-prompt').inputValue(), defaults.semanticPromptTemplate);
-    assert.equal(await page.evaluate(() => fixture.settings.presets.新规则集.aiRewrite.promptTemplate), '不覆盖');
-    assert.equal(await page.evaluate(() => fixture.settings.aiRewrite.temperature), 0.73);
-    assert.equal(await offerUpdate(), false);
-    check('built-in update respects keep, reopens manually and changes only the global prompts');
-    await page.evaluate(async () => {
-        const { bindPresetEvents } = await import('/src/presets/events.js');
-        bindPresetEvents();
-        fixture.shell.showResponsivePage('overview');
-    });
-    await page.locator('#blai-preset-builtin').click();
-    assert.equal(await page.locator('#blai-preset-select').inputValue(), '通用 2.19');
-    assert.equal(await page.locator('#blai-home-rule-grid .blai-home-card').count(), 19);
-    assert.equal(await page.locator('#blai-semantic-list option').count(), 9);
-    assert.equal(await promptDialog.isVisible(), false);
-    await page.screenshot({ path: path.join(output, 'builtin-390.png') });
-    check('one click loads the built-in rules without another reminder');
     assert.deepEqual(errors,[]);check('no browser JavaScript errors');
 } catch(error) { results.push({passed:false,error:error.stack}); await page.screenshot({path:path.join(output,'failure.png')});throw error; }
 finally { fs.writeFileSync(path.join(output,'results.json'),JSON.stringify({results,errors,realModelCalls:0,host:'isolated fixture; native template, CSS and modules; minimal jQuery facade'},null,2));await browser.close();server.close(); }
