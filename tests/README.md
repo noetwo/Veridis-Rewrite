@@ -1,5 +1,7 @@
 # 回归验证
 
+3.2.1 的 `settings-feedback-regressions.mjs` 覆盖首次安装和跨版本提示词保留，`preset-globals.mjs` 验证通用 2.19 完整性、同名副本和未保存内容。`ui-column.mjs` 验证升级提示、保留、重新选择及一键载入。
+
 3.2 的巡检回归已纳入现有命令。`rewrite-v3.mjs` 检查三种模式、终稿时机、窗口归属、重复键、补改上限、空结果与迟到响应。`edited-body.mjs` 检查改写来源与撤回恢复。`preset-globals.mjs` 检查提示词选择和预设保存。`deep-clean-regressions.mjs` 检查助手分支范围、程序投影、分窗和审核。`ui-column.mjs` 覆盖桌面和窄屏清单编辑及提示词对比。模拟请求验证发送内容、次数与写回，不评估真实模型的语言判断。
 
 测试只使用中性示例、模拟接口和隔离数据，不需要真实模型密钥，也不调用收费模型。
