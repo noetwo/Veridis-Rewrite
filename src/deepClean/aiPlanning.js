@@ -1,10 +1,10 @@
-import { renderMultiItemPromptPure } from '../aiRewrite/planning.js';
+import { renderMultiItemPromptPure, renderPromptPure } from '../aiRewrite/planning.js';
+import { completePromptLimit, getActiveSemanticRules, groupSemanticItems } from '../aiRewrite/semantic.js';
 import { analyzeAiScope, isEditableRange } from '../aiRewrite/scope.js';
 import { getPresetAiRewriteSettings } from '../presets/model.js';
 import { getDeepCleanItemAiScopeSettings } from './scan.js';
 
 const normalSourceLimit = 40_000;
-const completePromptLimit = 50_000;
 
 function getFrozenPromptSettings(input) {
     const aiSettings = getPresetAiRewriteSettings(input.preset);
@@ -46,18 +46,39 @@ function buildRequestItem(context, itemIndex) {
     // Retain the full source until redaction; a protected parent may surround a body tag.
     const aiSettings = getDeepCleanItemAiScopeSettings(context.input, item);
     const scope = analyzeAiScope(effectiveSource, context.promptScopeSettings, aiSettings);
+    const inspection = programResult.semanticInspection === true && item.kind === 'assistant-swipe'
+        && context.input.semanticInspection === true;
     const rewriteItems = [];
     for (const target of programRewriteItems) {
-        if (!isEditableRange(scope, target.start, target.end)) continue;
+        if (!isEditableRange(scope, target.start, target.end) || (inspection && !target.text.trim())) continue;
         const segment = scope.segments.find(s => target.start >= s.start && target.end <= s.end);
-        if (segment) rewriteItems.push({ ...target, segmentIndex: segment.index, relativeStart: target.start - segment.start });
+        if (!segment) continue;
+        const last = rewriteItems.at(-1);
+        // A Program replacement may have collapsed several original sentences into one.
+        if (inspection && last && last.end > target.start) {
+            last.end = Math.max(last.end, target.end);
+            last.text = effectiveSource.slice(last.start, last.end);
+            if (last.semantic && !target.semantic) last.id = target.id;
+            last.semantic = last.semantic && target.semantic;
+            last.matches = [...last.matches, ...target.matches];
+        } else {
+            rewriteItems.push({ ...target, segmentIndex: segment.index, relativeStart: target.start - segment.start });
+        }
     }
     if (!rewriteItems.length) return null;
     return { itemIndex, requestSource: effectiveSource, xmlScopeTag: aiSettings.xmlScopeTag, rewriteItems,
+        ...(inspection ? { semanticRules: getActiveSemanticRules(context.input.preset.semanticRules) } : {}),
         sourceSegments: scope.segments };
 }
 
 function renderRequestItems(context, requestItems) {
+    const item = requestItems[0];
+    if (item?.semanticRules?.length) {
+        return renderPromptPure(item.requestSource, item.rewriteItems, context.promptScopeSettings, {
+            ...context.promptSettings, xmlScopeTag: item.xmlScopeTag, semanticRules: item.semanticRules,
+            maxContextChars: item.maxContextChars,
+        });
+    }
     return renderMultiItemPromptPure(
         requestItems,
         context.promptScopeSettings,
@@ -92,6 +113,18 @@ export function planDeepCleanAiRequests(run, itemIndexes = null) {
     for (const itemIndex of planningItemIndexes) {
         const requestItem = buildRequestItem(context, itemIndex);
         if (!requestItem) continue;
+        if (requestItem.semanticRules?.length) {
+            const before = oversizedRequestItems.length;
+            const windowItem = group => ({ ...requestItem, maxContextChars: group.maxContextChars, rewriteItems: group.items });
+            const groups = groupSemanticItems(requestItem.rewriteItems, context.promptSettings,
+                group => renderRequestItems(context, [windowItem(group)]));
+            for (const group of groups) {
+                if (group.oversized) oversizedRequestItems.push(windowItem(group));
+                else requests.push({ itemIndexes: [itemIndex], requestItems: [windowItem(group)] });
+            }
+            if (oversizedRequestItems.length > before) oversizedItemIndexes.push(itemIndex);
+            continue;
+        }
 
         const singlePrompt = renderRequestItems(context, [requestItem]);
         if (singlePrompt.length > completePromptLimit) {

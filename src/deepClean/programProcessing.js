@@ -1,4 +1,5 @@
 import { analyzeAiScope } from '../aiRewrite/scope.js';
+import { buildSemanticItems } from '../aiRewrite/semantic.js';
 import {
     buildRewriteItems,
     materializeProjectedRewriteItems,
@@ -37,6 +38,7 @@ export function processDeepCleanProgramCandidates(input, contentItems, scanResul
     const items = Array.isArray(contentItems) ? contentItems : [];
     const compiledSemantics = scanResult.compiledSemantics;
     const proposedResults = [];
+    const inspection = new Set(scanResult.semanticItemIndexes);
 
     const processingItemIndexes = Array.isArray(itemIndexes) ? itemIndexes : scanResult.affectedItemIndexes;
     for (const itemIndex of processingItemIndexes) {
@@ -57,13 +59,16 @@ export function processDeepCleanProgramCandidates(input, contentItems, scanResul
         const matches = item.aiEligible === true
             ? collectDeepCleanAiMatches(input, item, compiledSemantics, settings, scope)
             : [];
-        const originalRewriteItems = buildRewriteItems(
+        const regularItems = buildRewriteItems(
             originalText,
             matches,
             settings,
             aiSettings,
             { scope, createId: (targetIndex) => `item-${itemIndex}-hit-${targetIndex + 1}` },
         );
+        const originalRewriteItems = inspection.has(itemIndex)
+            ? buildSemanticItems(originalText, scope, regularItems, `item-${itemIndex}-`)
+            : regularItems;
         const resolved = resolveRewriteTrackedRanges(originalText, originalRewriteItems, aiSettings, scope.segments);
         if (!resolved.valid) {
             throw new Error(`Deep Clean Original AI target identity is invalid: ${resolved.failedItemId}`);
@@ -90,6 +95,7 @@ export function processDeepCleanProgramCandidates(input, contentItems, scanResul
             };
             if (projected.items.length > 0) {
                 proposedResult.rewriteItems = projected.items;
+                if (inspection.has(itemIndex)) proposedResult.semanticInspection = true;
             }
             proposedResults.push(proposedResult);
         }

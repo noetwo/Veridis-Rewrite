@@ -1,4 +1,6 @@
 import { collectAiMatches } from '../aiRewrite/matching.js';
+import { getActiveSemanticRules } from '../aiRewrite/semantic.js';
+import { analyzeAiScope } from '../aiRewrite/scope.js';
 import { compileProcessors, countScopedProcessorMatches } from '../rules/engine.js';
 import { getPresetRules } from '../presets/model.js';
 
@@ -76,6 +78,9 @@ export async function scanDeepCleanContentItems(input, contentItems, options = {
     const processors = compiledSemantics.programProcessors;
     const affectedByType = Object.fromEntries(affectedTypeKeys.map((key) => [key, 0]));
     const affectedItemIndexes = [];
+    const semanticItemIndexes = [];
+    const inspect = input.processingMode === 'program-ai' && input.semanticInspection === true
+        && getActiveSemanticRules(input.preset?.semanticRules).length > 0;
     let programHitCount = 0;
     let aiHitCount = 0;
     let pendingCharacterCount = 0;
@@ -90,10 +95,15 @@ export async function scanDeepCleanContentItems(input, contentItems, options = {
                 ? countScopedProcessorMatches(source, processors, settings)
                 : 0;
             const scanAiRules = input.processingMode === 'program-ai' && item?.aiEligible === true;
+            const scope = inspect && scanAiRules && item.kind === 'assistant-swipe' && !item.protectionReason
+                ? analyzeAiScope(source, settings, getDeepCleanItemAiScopeSettings(input, item))
+                : undefined;
+            const inspectItem = scope?.editable.some(({ start, end }) => source.slice(start, end).trim());
+            if (inspectItem) semanticItemIndexes.push(itemIndex);
             const aiHits = scanAiRules
-                ? collectDeepCleanAiMatches(input, item, compiledSemantics, settings).length
+                ? collectDeepCleanAiMatches(input, item, compiledSemantics, settings, scope).length
                 : 0;
-            const affected = programHits > 0 || aiHits > 0;
+            const affected = programHits > 0 || aiHits > 0 || inspectItem;
 
             programHitCount += programHits;
             aiHitCount += aiHits;
@@ -119,6 +129,7 @@ export async function scanDeepCleanContentItems(input, contentItems, options = {
         pendingCharacterCount,
         affectedByType,
         affectedItemIndexes,
+        semanticItemIndexes,
         compiledSemantics,
     };
 }

@@ -2,6 +2,7 @@
 import { deepCleanRuntimeState } from './state.js';
 import { renderFullTextDiffBlocks } from '../diff/compare.js';
 import { resolveDeepCleanFinalProposedText } from './aiProcessing.js';
+import { getActiveSemanticRules } from '../aiRewrite/semantic.js';
 import { getDeepCleanReviewEntry, resolveDeepCleanReviewedText, resolveDeepCleanReviewRunsText } from './review.js';
 import { offerDeepCleanTourFirstUse } from '../ui/tour.js';
 
@@ -203,7 +204,9 @@ export function renderDeepCleanScanResult(scanResult = {}) {
     );
     $('#blai-deep-clean-content').html(`
         <section class="blai-deep-clean-result" aria-label="深度净化扫描结果">
-            <header><h3>扫描完成</h3><p>结果仅描述冻结内容中的当前规则命中；尚未处理或写入。</p></header>
+            <header><h3>扫描完成</h3><p>尚未请求模型或写入修改。</p>
+                ${scanResult.semanticItemIndexes?.length ? `<p>确认后将向 AI 发送 ${scanResult.semanticItemIndexes.length} 条助手回复的允许范围，包含未命中规则的句子。其他资源仍按原有规则处理。</p>` : ''}
+            </header>
             <div class="blai-deep-clean-scan-metrics">
                 ${metrics.map(([label, value]) => `<div><span>${deepCleanSafeHtml(label)}</span><strong>${Number(value) || 0}</strong></div>`).join('')}
             </div>
@@ -415,8 +418,9 @@ export function renderDeepCleanComplete(summary) {
         ['AI Requests', summary.totalAiRequestCount],
         ['成功 Requests', summary.successfulAiRequestCount],
         ['失败 Requests', summary.failedAiRequestCount],
-        ['AI 失败保留原文', summary.aiFailedOriginalItemCount],
-        ['超长未执行 AI', summary.oversizedAiItemCount],
+        ['含 AI 失败的项目', summary.aiFailedOriginalItemCount],
+        ['含超长跳过内容的项目', summary.oversizedAiItemCount],
+        ...(summary.ignoredSemanticCount ? [['忽略无效或超量补改', summary.ignoredSemanticCount]] : []),
     ], 'is-ai')}
                     </section>
                 ` : ''}
@@ -579,6 +583,7 @@ export function renderDeepCleanReview(session, lookaheadProgress = null) {
     const item = session.processedRun?.contentItems?.[itemIndex];
     const entry = getDeepCleanReviewEntry(session, itemIndex);
     if (!item || !entry || position < 0) return;
+    const semanticNames = session.processedRun.aiProposedResults?.find(result => result.itemIndex === itemIndex)?.semanticNames;
     const viewMode = ['review', 'original', 'cleaned', 'final'].includes(session.viewMode)
         ? session.viewMode
         : 'review';
@@ -591,6 +596,8 @@ export function renderDeepCleanReview(session, lookaheadProgress = null) {
                         <div>
                             <p>当前审核</p>
                             <h3>${deepCleanSafeHtml(deepCleanReviewIdentity(item))}</h3>
+                            ${semanticNames?.length ? `<p>语义巡检 · ${deepCleanSafeHtml(semanticNames.join('、'))}</p>` : ''}
+                            ${session.processedRun.aiRequestPlan?.oversizedItemIndexes?.includes(itemIndex) ? '<p>部分内容过长，已跳过 AI 处理。</p>' : ''}
                             ${deepCleanProtectionLabel(item) ? `<span class="blai-deep-clean-review-protection">${deepCleanProtectionLabel(item)}</span>` : ''}
                         </div>
                         ${renderDeepCleanReviewViewSwitcher(viewMode)}
@@ -667,6 +674,7 @@ export function renderDeepCleanInitialSelection(selection, presets = {}) {
     const controlsOpen = $('#blai-deep-clean-controls').prop('open') !== false;
     const totalSelected = selection.characterKeys.length + selection.chatKeys.length + selection.personaKeys.length + selection.worldBookKeys.length;
     const programModeSelected = selection.processingMode === 'program';
+    const semanticCount = getActiveSemanticRules(presets[selection.presetName]?.semanticRules).length;
     const programApplyPolicy = selection.programApplyPolicy === 'direct' ? 'direct' : 'review';
     const tabs = [
         ['character', '角色', selection.characterKeys.length],
@@ -745,6 +753,15 @@ export function renderDeepCleanInitialSelection(selection, presets = {}) {
                             </div>
                         </fieldset>
                         <fieldset class="blai-deep-clean-option"><legend>消息 AI 范围</legend><div class="blai-deep-clean-option-choices" role="group" aria-label="消息 AI 范围"><button type="button" data-deep-clean-option-choice="messageAiScope" data-deep-clean-option-value="body" aria-pressed="${selection.messageAiScope === 'body'}">仅正文</button><button type="button" data-deep-clean-option-choice="messageAiScope" data-deep-clean-option-value="whole-message" aria-pressed="${selection.messageAiScope === 'whole-message'}">整条消息</button></div></fieldset>
+                        ${programModeSelected ? '' : `
+                            <fieldset class="blai-deep-clean-option">
+                                <legend>助手回复全文巡检</legend>
+                                <div class="blai-deep-clean-option-choices" role="group" aria-label="助手回复全文巡检">
+                                    <button type="button" data-deep-clean-option-choice="semanticInspection" data-deep-clean-option-value="off" aria-pressed="${!selection.semanticInspection || !semanticCount}">关闭</button>
+                                    <button type="button" data-deep-clean-option-choice="semanticInspection" data-deep-clean-option-value="on" aria-pressed="${selection.semanticInspection === true && semanticCount > 0}" ${semanticCount ? '' : 'disabled'}>开启</button>
+                                </div>
+                                <p>${semanticCount ? `使用所选预设的 ${semanticCount} 条语义规则。仅巡检所选聊天中每楼当前显示的助手回复，按上方范围发送，零命中也会请求 AI。` : '所选预设没有启用的语义规则，按精准模式处理。'}</p>
+                            </fieldset>`}
                     </div>
                 </section>
                     </div>

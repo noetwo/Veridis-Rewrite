@@ -127,6 +127,7 @@ export async function startDeepCleanRun() {
             processingMode: 'program',
             programApplyPolicy: 'direct',
             messageAiScope: 'body',
+            semanticInspection: false,
             ...selectedResourceKeys(inventory, '', []),
         };
         logger.info('[Deep Clean] initial-selection');
@@ -221,6 +222,7 @@ export function setDeepCleanLocalOption(option, value) {
     if (option === 'messageAiScope' && (value === 'body' || value === 'whole-message')) {
         selection.messageAiScope = value;
     }
+    if (option === 'semanticInspection') selection.semanticInspection = value === 'on';
     return selection;
 }
 
@@ -249,6 +251,7 @@ function frozenRunInput(selection, settings) {
         processingMode: selection.processingMode,
         programApplyPolicy: selection.programApplyPolicy,
         messageAiScope: selection.messageAiScope,
+        semanticInspection: selection.processingMode === 'program-ai' && selection.semanticInspection === true,
         aiConnection: {
             baseUrl: String(globalAiSettings.baseUrl || '').trim(),
             apiKey: String(globalAiSettings.apiKey || ''),
@@ -656,6 +659,7 @@ function deriveDeepCleanCompletionSummary(lifecycle) {
             failedAiRequestCount,
             aiFailedOriginalItemCount: aiFailedItemIndexes.size,
             oversizedAiItemCount: oversizedItemIndexes.size,
+            ignoredSemanticCount: lifecycle.processedRuns.reduce((sum, batch) => sum + (batch.ignoredSemanticCount || 0), 0),
         });
     }
 

@@ -1,5 +1,6 @@
 import { buildAiRewriteGenerateRawConfig, callTavernHelperGenerateRaw } from '../aiRewrite/generation.js';
-import { parseAiRewriteResponseObject, validateAiRewriteEntries } from '../aiRewrite/response.js';
+import { parseAiRewriteResponseObject, parseSemanticResponse, validateAiRewriteEntries } from '../aiRewrite/response.js';
+import { limitSemanticPatches } from '../aiRewrite/semantic.js';
 import { getPresetAiRewriteSettings } from '../presets/model.js';
 import { renderDeepCleanAiRequest } from './aiPlanning.js';
 
@@ -57,14 +58,14 @@ function getRewriteRange(requestItem, rewriteItem) {
     return { start, end: start + String(rewriteItem.text || '').length };
 }
 
-function applyAcceptedItemRewrites(effectiveSource, requestItem, accepted) {
-    const replacements = requestItem.rewriteItems.map((rewriteItem) => {
+function applyAcceptedItemRewrites(effectiveSource, requestItem, accepted, fallback = []) {
+    const replacements = requestItem.rewriteItems.filter(item => accepted.has(item.id)).map((rewriteItem) => {
         const range = getRewriteRange(requestItem, rewriteItem);
         if (effectiveSource.slice(range.start, range.end) !== String(rewriteItem.text || '')) {
             throw new Error(`Deep Clean AI target no longer matches source: ${rewriteItem.id}`);
         }
         return { ...range, rewritten: accepted.get(rewriteItem.id) };
-    }).sort((left, right) => right.start - left.start);
+    }).concat(fallback).sort((left, right) => right.start - left.start);
 
     for (let index = 1; index < replacements.length; index++) {
         const previous = replacements[index - 1];
@@ -98,12 +99,7 @@ function replaceProgramCandidate(programProposedResults, itemIndex, programCandi
     return nextResults;
 }
 
-function applyPlannedProgramFallback(run, programProposedResults, requestItem) {
-    const itemIndex = requestItem.itemIndex;
-    const originalText = String(run.contentItems?.[itemIndex]?.originalText || '');
-    const programCandidate = String(run.programProposedResults
-        ?.find((entry) => entry?.itemIndex === itemIndex)
-        ?.programCandidate ?? originalText);
+function projectedFallbacks(requestItem) {
     const projectedMatches = requestItem.rewriteItems
         .flatMap((rewriteItem) => Array.isArray(rewriteItem.matches) ? rewriteItem.matches : [])
         .filter((match) => Number.isInteger(match?.projectedStart)
@@ -111,22 +107,18 @@ function applyPlannedProgramFallback(run, programProposedResults, requestItem) {
         .sort((left, right) => right.projectedStart - left.projectedStart
             || right.projectedEnd - left.projectedEnd);
     const appliedRanges = [];
-    let fallbackCandidate = programCandidate;
     for (const match of projectedMatches) {
         const start = match.projectedStart;
         const end = match.projectedEnd;
         if (start < 0
             || end < start
-            || end > fallbackCandidate.length
+            || end > requestItem.requestSource.length
             || appliedRanges.some((range) => start < range.end && range.start < end)) {
             continue;
         }
-        fallbackCandidate = fallbackCandidate.slice(0, start)
-            + String(match.programFallbackText ?? '')
-            + fallbackCandidate.slice(end);
-        appliedRanges.push({ start, end });
+        appliedRanges.push({ start, end, rewritten: String(match.programFallbackText ?? '') });
     }
-    return replaceProgramCandidate(programProposedResults, itemIndex, fallbackCandidate, originalText);
+    return appliedRanges;
 }
 
 export async function executeDeepCleanAiRequests(run, { onProgress, shouldStop, signal } = {}) {
@@ -137,6 +129,29 @@ export async function executeDeepCleanAiRequests(run, { onProgress, shouldStop, 
     let programProposedResults = Array.isArray(run.programProposedResults) ? [...run.programProposedResults] : [];
     const failedItemIndexes = new Set();
     const failedRequestIndexes = [];
+    const inspections = new Map();
+    let ignoredSemanticCount = 0;
+    function collectWindow(item, result) {
+        let entry = inspections.get(item.itemIndex);
+        if (!entry) {
+            entry = { ...item, rewriteItems: [], accepted: new Map(), sources: new Map(), fallback: [] };
+            inspections.set(item.itemIndex, entry);
+        }
+        if (!result) {
+            entry.fallback.push(...projectedFallbacks(item));
+            return;
+        }
+        entry.rewriteItems.push(...item.rewriteItems);
+        for (const [id, text] of result.accepted) entry.accepted.set(id, text);
+        for (const [id, names] of result.sources) entry.sources.set(id, names);
+        ignoredSemanticCount += result.rejectedCount;
+    }
+    function fallback(item) {
+        if (item.semanticRules?.length) return collectWindow(item);
+        const candidate = applyAcceptedItemRewrites(item.requestSource, item, new Map(), projectedFallbacks(item));
+        if (candidate !== null) programProposedResults = replaceProgramCandidate(programProposedResults, item.itemIndex,
+            candidate, run.contentItems[item.itemIndex].originalText);
+    }
     const stoppedResult = () => ({
         aiProposedResults,
         programProposedResults,
@@ -145,7 +160,7 @@ export async function executeDeepCleanAiRequests(run, { onProgress, shouldStop, 
         stopped: true,
     });
     for (const requestItem of run.aiRequestPlan?.oversizedRequestItems || []) {
-        programProposedResults = applyPlannedProgramFallback(run, programProposedResults, requestItem);
+        if (!requestItem.semanticRules?.length) fallback(requestItem);
     }
     onProgress?.({ completed: 0, planned: requests.length });
 
@@ -154,28 +169,23 @@ export async function executeDeepCleanAiRequests(run, { onProgress, shouldStop, 
         const request = requests[requestIndex];
         if (stopped()) return stoppedResult();
         const reconstructed = renderDeepCleanAiRequest(run, request);
-        if (!hasCompleteConnection(aiSettings)) {
-            failedRequestIndexes.push(requestIndex);
-            reconstructed.requestItems.forEach((requestItem) => {
-                failedItemIndexes.add(requestItem.itemIndex);
-                programProposedResults = applyPlannedProgramFallback(run, programProposedResults, requestItem);
-            });
-            completed += 1;
-            onProgress?.({ completed, planned: requests.length });
-            continue;
-        }
-
         try {
+            if (!hasCompleteConnection(aiSettings)) throw new Error('Deep Clean AI connection is incomplete');
             const requestConfig = buildAiRewriteGenerateRawConfig(reconstructed.prompt, aiSettings,
                 'veridis-deep-clean-' + Date.now() + '-' + requestIndex);
             const response = await callDeepCleanGenerateRaw(requestConfig, signal);
             if (stopped()) return stoppedResult();
             const responseText = typeof response === 'string' ? response : String(response ?? '');
             if (!responseText) throw new Error('Deep Clean AI returned an empty response');
-            const parsed = parseAiRewriteResponseObject(responseText);
-            const entriesByItemIndex = partitionResponseEntries(parsed, reconstructed.requestItems);
+            const inspection = reconstructed.requestItems[0]?.semanticRules;
+            const entriesByItemIndex = inspection?.length ? null
+                : partitionResponseEntries(parseAiRewriteResponseObject(responseText), reconstructed.requestItems);
 
             for (const requestItem of reconstructed.requestItems) {
+                if (inspection?.length) {
+                    collectWindow(requestItem, parseSemanticResponse(responseText, requestItem.rewriteItems, inspection));
+                    continue;
+                }
                 try {
                     const itemById = new Map(requestItem.rewriteItems.map((item) => [item.id, item]));
                     const accepted = validateAiRewriteEntries(
@@ -196,7 +206,7 @@ export async function executeDeepCleanAiRequests(run, { onProgress, shouldStop, 
                     }
                 } catch {
                     failedItemIndexes.add(requestItem.itemIndex);
-                    programProposedResults = applyPlannedProgramFallback(run, programProposedResults, requestItem);
+                    fallback(requestItem);
                 }
             }
         } catch {
@@ -204,7 +214,7 @@ export async function executeDeepCleanAiRequests(run, { onProgress, shouldStop, 
             failedRequestIndexes.push(requestIndex);
             reconstructed.requestItems.forEach((requestItem) => {
                 failedItemIndexes.add(requestItem.itemIndex);
-                programProposedResults = applyPlannedProgramFallback(run, programProposedResults, requestItem);
+                fallback(requestItem);
             });
         }
         if (stopped()) return stoppedResult();
@@ -212,8 +222,21 @@ export async function executeDeepCleanAiRequests(run, { onProgress, shouldStop, 
         onProgress?.({ completed, planned: requests.length });
     }
 
+    // All windows use the same Program coordinates. Apply once so length changes cannot shift later IDs.
+    for (const item of inspections.values()) {
+        const { itemIndex, requestSource, rewriteItems, accepted, sources, fallback } = item;
+        ignoredSemanticCount += limitSemanticPatches(rewriteItems, accepted, sources);
+        const aiCandidate = applyAcceptedItemRewrites(requestSource, item, accepted, fallback);
+        if (aiCandidate === null) failedItemIndexes.add(itemIndex);
+        else if (aiCandidate !== requestSource) {
+            if (accepted.size) aiProposedResults.push({ itemIndex, aiCandidate, semanticNames: [...new Set([...sources.values()].flat())] });
+            else programProposedResults = replaceProgramCandidate(programProposedResults, itemIndex,
+                aiCandidate, run.contentItems[itemIndex].originalText);
+        }
+    }
     return {
         aiProposedResults,
+        ignoredSemanticCount,
         programProposedResults,
         aiFailedItemIndexes: [...failedItemIndexes].sort((left, right) => left - right),
         aiFailedRequestIndexes: failedRequestIndexes,

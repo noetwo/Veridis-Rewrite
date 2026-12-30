@@ -13,8 +13,8 @@ import { processDeepCleanProgramCandidates } from '../src/deepClean/programProce
 import { scanDeepCleanContentItems } from '../src/deepClean/scan.js';
 import { bindDeepCleanEvents } from '../src/deepClean/events.js';
 import { deepCleanRuntimeState } from '../src/deepClean/state.js';
-import { getDeepCleanInitialSelection, requestDeepCleanStop, runDeepCleanScan, setDeepCleanFinalSelection, startDeepCleanRun } from '../src/deepClean/lifecycle.js';
-import { resolveDeepCleanReviewedText, setDeepCleanReviewBlockText } from '../src/deepClean/review.js';
+import { getDeepCleanInitialSelection, requestDeepCleanStop, runDeepCleanScan, setDeepCleanFinalSelection, setDeepCleanLocalOption, startDeepCleanRun } from '../src/deepClean/lifecycle.js';
+import { getDeepCleanReviewItemIndexes, resolveDeepCleanReviewedText, setDeepCleanReviewBlockText } from '../src/deepClean/review.js';
 import { readLateShujukuV1Cells } from '../src/shujuku/deepClean/v1.js';
 import initSqlJs from '../vendor/sql.js/sql-wasm.mjs';
 
@@ -579,6 +579,152 @@ test('Program-only Deep Clean does not execute dormant AI deletion candidates', 
     assert.deepEqual(scan.affectedItemIndexes,[1]);
     assert.equal(scan.aiHitCount,0);
     assert.equal(processDeepCleanProgramCandidates(input,contentItems,scan)[0].programCandidate,'极其清晰。处理。');
+});
+
+async function inspectionRun(t, texts, settings = {}) {
+    harness(t);
+    const previousRouter = globalThis.CultivationRuleRouter;
+    globalThis.CultivationRuleRouter = {};
+    t.after(() => { globalThis.CultivationRuleRouter = previousRouter; });
+    const input = {
+        processingMode: 'program-ai', messageAiScope: 'body', semanticInspection: true,
+        processingSemantics: { aiXmlScopeTag: 'content', aiProtectXmlComments: true },
+        preset: {
+            aiRewrite: { semanticPromptTemplate: '保留具体事实。', ...settings },
+            semanticRules: [{ id: 'mem', name: '记忆比喻', instruction: '去掉记忆收纳比喻。', enabled: true }],
+            rules: [{ subRules: [
+                { mode: 'text', rewriteMode: 'program', targets: ['编号甲'], replacements: ['编号甲乙丙'] },
+                { mode: 'text', rewriteMode: 'ai', targets: ['慢条斯理地'], replacements: [''], aiPromptTemplate: '改写速度。' },
+            ] }],
+        },
+        aiConnection: { baseUrl: 'https://fixture.invalid', apiKey: 'fixture', model: 'model' },
+    };
+    const contentItems = texts.map(text => ({ kind: 'assistant-swipe', aiEligible: true, programEligible: true,
+        ...(typeof text === 'string' ? { originalText: '<content>' + text + '</content>' } : text) }));
+    const scanResult = await scanDeepCleanContentItems(input, contentItems);
+    const programProposedResults = processDeepCleanProgramCandidates(input, contentItems, scanResult);
+    const run = { input, contentItems, scanResult, programProposedResults };
+    run.aiRequestPlan = planDeepCleanAiRequests(run);
+    return run;
+}
+
+test('Deep Clean freezes its own opt-in and only selects the active assistant Swipe in the chosen chat', async t => {
+    const { host, settings } = harness(t);
+    host.loadWorldInfo = () => assert.fail('No world book was selected');
+    settings.aiRewrite = { enabled: true, semanticMode: 'full' };
+    settings.presets.Fixture.semanticRules = [{ id: 'r', name: '巡检', instruction: '保留事实。' }];
+    globalThis.fetch = async url => {
+        if (url === '/api/avatars/get' || url === '/api/characters/chats') return jsonResponse([]);
+        assert.equal(url, '/api/chats/get');
+        return jsonResponse([{ chat_metadata: {} }, { is_user: true, mes: '<content>用户。</content>' },
+            { is_user: false, swipe_id: 1, mes: '<content>当前。</content>', swipes: ['<content>其他。</content>', '<content>当前。</content>'] }]);
+    };
+    const selection = await startDeepCleanRun();
+    setDeepCleanFinalSelection('chat', [selection.inventory.current.chatKey]);
+    setDeepCleanLocalOption('processingMode', 'program-ai');
+    assert.equal(selection.semanticInspection, false);
+    setDeepCleanLocalOption('semanticInspection', 'on');
+    const run = await runDeepCleanScan();
+    settings.presets.Fixture.semanticRules.length = 0;
+    assert.equal(run.input.preset.semanticRules.length, 1);
+    assert.deepEqual(run.scanResult.semanticItemIndexes, [2]);
+    assert.deepEqual(run.scanResult.affectedItemIndexes, [2]);
+    requestDeepCleanStop();
+});
+
+test('Deep Clean inspection is opt-in and limited to the selected assistant Swipe, with no changes for {}', async t => {
+    const originalText = '<content>普通句子。</content>';
+    const run = await inspectionRun(t, [
+        '普通句子。', { aiEligible: false, originalText }, { protectionReason: 'ejs', originalText },
+        { kind: 'user-message', originalText }, { kind: 'character-description', originalText },
+        { kind: 'external-world-book-entry', originalText }, '<!--隐私--> `代码`', { originalText: '正文外。' },
+    ]);
+    assert.deepEqual(run.scanResult.affectedItemIndexes, [0]);
+    assert.deepEqual(run.scanResult.semanticItemIndexes, [0]);
+    assert.equal(run.aiRequestPlan.requests.length, 1);
+    globalThis.fetch = async () => jsonResponse({ choices: [{ message: { content: '{}' } }] });
+    const result = await executeDeepCleanAiRequests(run);
+    assert.deepEqual(result.aiFailedItemIndexes, []);
+    assert.deepEqual(getDeepCleanReviewItemIndexes({ ...run, ...result }, run.scanResult.affectedItemIndexes), []);
+    for (const options of [{ semanticInspection: false }, { processingMode: 'program' },
+        { preset: { ...run.input.preset, semanticRules: [] } }]) {
+        const scan = await scanDeepCleanContentItems({ ...run.input, ...options }, run.contentItems);
+        assert.deepEqual(scan.affectedItemIndexes, []);
+    }
+});
+
+test('Deep Clean reviews a single projected result, omits hidden data and leaves omitted or unauthorized sentences alone', async t => {
+    const originalText = '外部<content>编号甲。她慢条斯理地转动钥匙。她把记忆收进抽屉。灯亮了。<!--隐私-->`代码`<UpdateVariable>变量</UpdateVariable></content>';
+    const run = await inspectionRun(t, [{ originalText }]);
+    assert.equal(run.aiRequestPlan.requests.length, 1);
+    const { prompt } = renderDeepCleanAiRequest(run, run.aiRequestPlan.requests[0]);
+    assert.match(prompt, /保留具体事实。/);
+    assert.match(prompt, /<s id="item-0-s1">编号甲乙丙。/);
+    assert.match(prompt, /<s id="item-0-s3">她把记忆收进抽屉。/);
+    assert.doesNotMatch(prompt.split('<source>').at(-1).split('</source>')[0], /外部|隐私|代码|变量/);
+    const reply = { 'item-0-hit-1': '她转动钥匙。', 'item-0-s3': { ruleId: 'mem', text: '她记住了。' },
+        'item-1-s4': { ruleId: 'mem', text: '越权' }, 'item-0-s4': { ruleId: 'unknown', text: '无效' } };
+    globalThis.fetch = async () => jsonResponse({ choices: [{ message: { content: JSON.stringify(reply) } }] });
+    const result = await executeDeepCleanAiRequests(run);
+    assert.deepEqual(result.aiFailedItemIndexes, []);
+    assert.equal(result.ignoredSemanticCount, 2);
+    assert.deepEqual(result.aiProposedResults, [{ itemIndex: 0, semanticNames: ['记忆比喻'],
+        aiCandidate: originalText.replace('编号甲', '编号甲乙丙').replace('慢条斯理地', '').replace('把记忆收进抽屉', '记住了') }]);
+    assert.deepEqual(getDeepCleanReviewItemIndexes({ ...run, ...result }), [0]);
+    assert.equal(run.contentItems[0].originalText, originalText);
+});
+
+for (const count of [8, 9]) test(`Deep Clean combines ${count} optional edits over separate windows before checking the limit`, async t => {
+    const text = '她慢条斯理地开门。' + ('甲'.repeat(215) + '。').repeat(count);
+    const run = await inspectionRun(t, [text], { maxContextChars: 1000 });
+    const { requests } = run.aiRequestPlan;
+    assert.ok(requests.length >= 2);
+    let calls = 0;
+    globalThis.fetch = async () => {
+        const { rewriteItems } = requests[calls++].requestItems[0];
+        const reply = Object.fromEntries(rewriteItems.map(item => [item.id, item.semantic ? { ruleId: 'mem', text: '乙。' } : '她开门。']));
+        return jsonResponse({ choices: [{ message: { content: JSON.stringify(reply) } }] });
+    };
+    const result = await executeDeepCleanAiRequests(run);
+    assert.equal(calls, requests.length);
+    assert.equal(result.aiProposedResults.length, 1);
+    assert.equal(result.ignoredSemanticCount, count > 8 ? count : 0);
+    const expected = count > 8 ? text.replace('慢条斯理地', '') : '她开门。' + '乙。'.repeat(count);
+    assert.equal(result.aiProposedResults[0].aiCandidate, '<content>' + expected + '</content>');
+});
+
+test('Deep Clean skips an oversized sentence and inspects both sides', async t => {
+    const run = await inspectionRun(t, ['甲。慢条斯理地' + '长'.repeat(1050) + '。乙。'], { maxContextChars: 1000 });
+    assert.deepEqual(run.aiRequestPlan.oversizedItemIndexes, [0]);
+    const windows = run.aiRequestPlan.requests.map(request => request.requestItems[0].rewriteItems);
+    assert.deepEqual(windows.map(items => items.map(item => item.text)), [['甲。'], ['乙。']]);
+    globalThis.fetch = async () => jsonResponse({ choices: [{ message: { content: '{}' } }] });
+    const result = await executeDeepCleanAiRequests(run);
+    assert.deepEqual(getDeepCleanReviewItemIndexes({ ...run, ...result }), []);
+});
+
+test('Deep Clean combines valid windows and failed required-target fallback without moving any other sentence', async t => {
+    const run = await inspectionRun(t, ['她慢条斯理地开门。' + '长'.repeat(986) + '。她把记忆收进抽屉。'], { maxContextChars: 1000 });
+    assert.equal(run.aiRequestPlan.requests.length, 2);
+    let sent = 0;
+    globalThis.fetch = async () => jsonResponse({ choices: [{ message: { content: sent++
+        ? '{"item-0-s3":{"ruleId":"mem","text":"她记住了。"}}' : '{}' } }] });
+    const result = await executeDeepCleanAiRequests(run);
+    assert.equal(sent, 2);
+    assert.deepEqual(result.aiFailedRequestIndexes, [0]);
+    assert.equal(result.aiProposedResults[0].aiCandidate, '<content>她开门。' + '长'.repeat(986) + '。她记住了。</content>');
+});
+
+test('Deep Clean splits on rendered prompt length, keeping every sentence exactly once', async t => {
+    const count = 1100;
+    const run = await inspectionRun(t, [('甲'.repeat(29) + '。').repeat(count)], { maxContextChars: 40000 });
+    const { requests, oversizedItemIndexes } = run.aiRequestPlan;
+    assert.ok(requests.length > 1);
+    assert.deepEqual(oversizedItemIndexes, []);
+    assert.ok(requests.every(request => renderDeepCleanAiRequest(run, request).prompt.length <= 50000));
+    const ids = requests.flatMap(request => request.requestItems[0].rewriteItems.map(item => item.id));
+    assert.equal(ids.length, count);
+    assert.equal(new Set(ids).size, count);
 });
 
 test('stop cancels only the active Deep Clean generation without proposing a fallback', async t => {
