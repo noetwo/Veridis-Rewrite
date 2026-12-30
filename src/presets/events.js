@@ -7,7 +7,7 @@ import { getAppContext } from '../host/appContext.js';
 import { markRulesDataDirty } from '../rules/state.js';
 import { presetsRuntimeState, markPresetsUiDirty } from './state.js';
 import { getCurrentChatCompletionPresetName, getCurrentCharacterContext } from '../host/context.js';
-import { normalizeRuleActivationSafety } from '../rules/model.js';
+import { normalizeRuleActivationSafety, normalizeExcludes, normalizeTextScope } from '../rules/model.js';
 import { buildPresetEntry, deepClone, getCurrentPresetAiRewriteSettings, getPresetAiRewriteSettings, normalizeImportedRulesPayload, normalizePresetAiRewriteSettings, normalizeSemanticRules } from './model.js';
 import { comparePresetPrompts, renderSemanticSettings } from './semanticUi.js';
 import { getPresetBindingUsage } from './bindings.js';
@@ -67,6 +67,8 @@ function normalizeImportedRuleList(rules) {
             if (!['program', 'ai'].includes(normalizedSub.rewriteMode)) normalizedSub.rewriteMode = 'program';
             if (normalizedSub.enabled === undefined) normalizedSub.enabled = true;
             if (!Array.isArray(normalizedSub.targets)) normalizedSub.targets = [];
+            normalizedSub.textScope = normalizeTextScope(normalizedSub.textScope);
+            normalizedSub.excludes = normalizeExcludes(normalizedSub.excludes);
             if (!Array.isArray(normalizedSub.replacements)) normalizedSub.replacements = [];
             normalizedSub.aiPromptTemplate = String(normalizedSub.aiPromptTemplate || '');
             return normalizedSub;

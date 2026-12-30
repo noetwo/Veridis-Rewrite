@@ -58,9 +58,24 @@ function getGlobalPromptTemplate(aiSettings) {
 }
 
 function getItemRewriteInstructions(item) {
-    return [...new Set((item.matches || [])
-        .map((match) => String(match.aiPromptTemplate || '').trim())
-        .filter(Boolean))];
+    const instructions = new Set();
+    const scoped = item.exceptions?.length || item.matches?.some(m => m.textScope && m.textScope !== 'all');
+    for (const match of item.matches || []) {
+        const prompt = String(match.aiPromptTemplate || '').trim();
+        if (scoped) {
+            const scope = match.textScope === 'dialogue' ? '仅对白' : match.textScope === 'narration' ? '仅旁白' : '全局';
+            const target = match.projectedStart === undefined ? match.matchedText
+                : item.text.slice(match.projectedStart - item.start, match.projectedEnd - item.start);
+            instructions.add('【' + scope + '】命中' + JSON.stringify(target) + '。' + prompt);
+        } else if (prompt) instructions.add(prompt);
+    }
+    if (scoped) {
+        instructions.add('按各条规则的作用范围改写，原样保留未授权的旁白和对白。单引号不单独划分对白。仍返回完整目标。');
+        for (const { start, end } of item.exceptions || []) {
+            if (end > start) instructions.add('逐字保留原位置的' + JSON.stringify(item.text.slice(start - item.start, end - item.start)) + '。');
+        }
+    }
+    return [...instructions];
 }
 
 function buildCompactPromptPayload(items) {

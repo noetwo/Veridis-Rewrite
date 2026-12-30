@@ -2,6 +2,7 @@ import { splitTextRangeIntoSentences } from '../text/sentences.js';
 import { logger } from '../log.js';
 import { compileProcessors, resolveProcessorReplacement } from '../rules/engine.js';
 import { advanceRegexLastIndex } from '../rules/regex.js';
+import { createMatchFilter } from '../rules/matchScope.js';
 import { getZhVariantCompatOptions, isZhDictionaryReady } from '../zh/dictionary.js';
 import { analyzeAiScope, collectAiXmlScopeSegments, isEditableRange } from './scope.js';
 
@@ -21,9 +22,13 @@ export function collectAiMatches(text, settings, aiSettings, options = {}) {
         ? { ...aiSettings, xmlScopeTag: '' } : aiSettings);
     if (!scope.editable.length) return [];
     const matches = [];
+    const allowed = createMatchFilter(source, scope);
+    const excluded = new Map();
     const matchers = options.compiledMatchers ?? compileAiMatchers(settings, options);
     for (const matcher of matchers) {
-        const { regex } = matcher;
+        const { regex, filter } = matcher;
+        if (filter?.patterns.length && !excluded.has(filter)) excluded.set(filter, new Set());
+        const skipped = excluded.get(filter);
         // A greedy prefix outside the body must not consume a match inside it.
         for (const segment of scope.segments) {
             regex.lastIndex = segment.start;
@@ -33,7 +38,14 @@ export function collectAiMatches(text, settings, aiSettings, options = {}) {
                 if (!matchedText) { advanceRegexLastIndex(regex, source); continue; }
                 const start = match.index, end = start + matchedText.length;
                 if (end > segment.end || !isEditableRange(scope, start, end)) continue;
-                matches.push({ ...matcher, matchedText, captures: match.slice(1), groups: match.groups ?? null, start, end });
+                if (!allowed(filter, start, end, skipped)) {
+                    if (matcher.mode === 'text') {
+                        regex.lastIndex = start;
+                        advanceRegexLastIndex(regex, source);
+                    }
+                    continue;
+                }
+                matches.push({ ...matcher, skipped, matchedText, captures: match.slice(1), groups: match.groups ?? null, start, end });
             }
         }
     }
@@ -108,6 +120,7 @@ function copyRawOccurrence(match, sentenceStart, sourceText, options) {
     return {
         ruleIndex: Number(match.ruleIndex),
         subRuleIndex: Number(match.subRuleIndex),
+        textScope: match.filter?.textScope ?? 'all',
         aiPromptTemplate: String(match.aiPromptTemplate || ''),
         matchedText: String(match.matchedText || ''),
         relativeStart: match.start - sentenceStart,
@@ -143,6 +156,14 @@ export function buildRewriteItems(text, matches, settings, aiSettings, options =
         .map((target, index) => {
             const segment = segments.find((entry) => target.start >= entry.start && target.end <= entry.end);
             if (!segment) return null;
+            const exceptions = [];
+            for (const skipped of new Set(target.matches.map(m => m.skipped).filter(Boolean))) {
+                for (const range of skipped) {
+                    if (range.start >= target.end || range.end <= target.start) continue;
+                    if (target.matches.some(m => m.start < range.end && range.start < m.end)) continue;
+                    exceptions.push({ start: Math.max(target.start, range.start), end: Math.min(target.end, range.end) });
+                }
+            }
             return {
                 id: typeof options.createId === 'function'
                     ? String(options.createId(index, target))
@@ -152,6 +173,7 @@ export function buildRewriteItems(text, matches, settings, aiSettings, options =
                 end: target.end,
                 relativeStart: target.start - segment.start,
                 text: source.slice(target.start, target.end),
+                ...(exceptions.length ? { exceptions } : {}),
                 matches: target.matches
                     .sort((left, right) => left.start - right.start || left.end - right.end)
                     .map((match) => copyRawOccurrence(match, target.start, source, options)),
@@ -192,6 +214,9 @@ export function resolveRewriteTrackedRanges(sourceText, items, aiSettings, segme
             start,
             end,
         });
+        for (const range of item.exceptions || []) {
+            ranges.push({ itemId, rangeType: 'exception', start: start + range.start - item.start, end: start + range.end - item.start });
+        }
         for (const [occurrenceIndex, occurrence] of (item.matches || []).entries()) {
             const occurrenceStart = start + Number(occurrence?.relativeStart);
             const matchedText = String(occurrence?.matchedText || '');
@@ -246,6 +271,7 @@ export function materializeProjectedRewriteItems(programText, items, projectedRa
         }
         materialized.push({
             ...item,
+            ...(item.exceptions ? { exceptions: ranges.filter(r => r.itemId === itemId && r.rangeType === 'exception') } : {}),
             start: sentenceRange.start,
             end: sentenceRange.end,
             text: source.slice(sentenceRange.start, sentenceRange.end),

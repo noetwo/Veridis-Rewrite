@@ -568,6 +568,50 @@ test('Deep Clean rewrites a whole sentence around quoted terms after a length-ch
     assert.equal(contentItems[0].originalText, originalText);
 });
 
+for (const semanticInspection of [false, true]) test('深度净化按变长后的坐标校验对白、排除词和回退，巡检=' + semanticInspection, async t => {
+    harness(t);
+    const router = globalThis.CultivationRuleRouter;
+    globalThis.CultivationRuleRouter = {};
+    t.after(() => { globalThis.CultivationRuleRouter = router; });
+    const input = {
+        processingMode: 'program-ai', messageAiScope: 'body', semanticInspection,
+        processingSemantics: { aiXmlScopeTag: 'content' },
+        preset: { aiRewrite: {}, semanticRules: [{ id: 's', name: '措辞', instruction: '保持原意' }], rules: [{ subRules: [
+            { targets: ['甲'], replacements: ['甲乙丙'] },
+            { targets: ['猛地'], textScope: 'dialogue', rewriteMode: 'ai', replacements: ['使劲'] },
+            { targets: ['死命'], excludes: ['死命令'], rewriteMode: 'ai', replacements: ['用力'] },
+        ] }] },
+        aiConnection: { baseUrl: 'https://fixture.invalid/v1', apiKey: 'fixture', model: 'fixture' },
+    };
+    const originalText = '<content>甲猛地说：“别猛地推。”甲下了死命令，随后死命拉门。</content>';
+    const contentItems = [{ kind: 'assistant-swipe', originalText, aiEligible: true, programEligible: true }];
+    const scan = await scanDeepCleanContentItems(input, contentItems);
+    assert.equal(scan.aiHitCount, 2);
+    const run = { input, contentItems, programProposedResults: processDeepCleanProgramCandidates(input, contentItems, scan) };
+    run.aiRequestPlan = planDeepCleanAiRequests(run);
+    const { prompt } = renderDeepCleanAiRequest(run, run.aiRequestPlan.requests[0]);
+    assert.match(prompt, /仅对白/);
+    assert.match(prompt, /逐字保留原位置的.*死命令/);
+    const respond = async (one, two) => {
+        globalThis.fetch = async () => jsonResponse({ choices: [{ message: {
+            content: JSON.stringify({ 'item-0-hit-1': one, 'item-0-hit-2': two }),
+        } }] });
+        const result = await executeDeepCleanAiRequests(run);
+        assert.deepEqual(result.aiFailedItemIndexes, []);
+        assert.equal(result.ignoredSemanticCount, 1);
+        return result.aiProposedResults[0].aiCandidate;
+    };
+    assert.equal(await respond('甲乙丙说：“别推。”', '甲乙丙下了死命令，随后拉门。'),
+        '<content>甲乙丙猛地说：“别猛地推。”甲乙丙下了死命令，随后拉门。</content>');
+    assert.equal(await respond('甲乙丙猛地说：“别推。”', '甲乙丙下了严令，随后拉门。'),
+        '<content>甲乙丙猛地说：“别推。”甲乙丙下了死命令，随后死命拉门。</content>');
+    globalThis.fetch = async () => { throw new Error('offline'); };
+    const failed = await executeDeepCleanAiRequests(run);
+    assert.equal(failed.programProposedResults[0].programCandidate,
+        '<content>甲乙丙猛地说：“别使劲推。”甲乙丙下了死命令，随后用力拉门。</content>');
+    assert.equal(contentItems[0].originalText, originalText);
+});
+
 test('Program-only Deep Clean does not execute dormant AI deletion candidates', async t => {
     harness(t);
     const input = { processingMode: 'program', processingSemantics: {}, preset: { rules:[{ subRules:[

@@ -1,4 +1,5 @@
 import { buildSimpleWildcardPattern, compileRegexTarget } from './regex.js';
+import { normalizeExcludes, normalizeTextScope } from './model.js';
 import { buildChineseVariantPattern, getChineseTextVariants } from '../zh/conversion.js';
 
 function escapeRegExpLiteral(value) {
@@ -42,14 +43,15 @@ function compileLiterals(targets, options) {
         if (!options.useZhVariantCompat) return escapeRegExpLiteral(target);
         const variants = getChineseTextVariants(target, options.zhVariantOptions);
         const pattern = buildChineseVariantPattern(target, options.zhVariantOptions, variants);
-        const entry = { matchRegex: new RegExp('^(?:' + pattern + ')$', 'u'), replacements: targets.get(target) };
+        const entry = { matchRegex: new RegExp('^(?:' + pattern + ')$', 'u'), candidates: targets.get(target) };
         for (const length of new Set(variants.map(s => s.length))) {
             if (!byLength.has(length)) byLength.set(length, []);
             byLength.get(length).push(entry);
         }
         return pattern;
     });
-    return { kind: 'text', regex: new RegExp(patterns.join('|'), 'gmu'), replacerMap: targets, targetEntriesByLength: byLength };
+    const scoped = [...targets.values()].some(entries => entries.some(entry => entry.filter && entry.filter.textScope !== 'all'));
+    return { kind: 'text', regex: new RegExp(patterns.join('|'), 'gmu'), replacerMap: targets, targetEntriesByLength: byLength, scoped };
 }
 
 // One pass keeps the ordinary pipeline independent from AI preview candidates.
@@ -63,17 +65,26 @@ export function compileProcessors(rules = [], options = {}) {
             const mode = sub.mode || 'text';
             const ai = sub.rewriteMode === 'ai';
             const replacements = Array.isArray(sub.replacements) ? [...sub.replacements] : [];
+            const textScope = normalizeTextScope(sub.textScope);
+            // Look ahead so both occurrences of an overlapping phrase can veto a match.
+            const patterns = normalizeExcludes(sub.excludes).map(word => new RegExp('(?=(' + literal(word, options) + '))', 'gu'));
+            const filter = textScope === 'all' && !patterns.length ? null : { textScope, patterns };
+            const candidate = { kind: 'simple', replacements, filter };
             for (const target of sub.targets) {
                 if (typeof target !== 'string' || !target) continue;
                 try {
-                    if (mode === 'text') (ai ? previewWords : programWords).set(target, replacements);
+                    if (mode === 'text') {
+                        const words = ai ? previewWords : programWords;
+                        if (!words.has(target)) words.set(target, []);
+                        words.get(target).unshift(candidate);
+                    }
                     if (mode === 'text' && !ai) continue;
                     const regex = compilePattern(target, mode, options);
                     if (mode !== 'text') {
-                        (ai ? previewProcessors : dataProcessors).push({ regex, kind: mode, replacements });
+                        (ai ? previewProcessors : dataProcessors).push({ regex, kind: mode, replacements, filter, scoped: textScope !== 'all' });
                     }
                     if (ai) aiMatchers.push({
-                        regex, mode, target, replacements, ruleIndex, subRuleIndex, ruleName: rule.name || '',
+                        regex, mode, target, replacements, filter, ruleIndex, subRuleIndex, ruleName: rule.name || '',
                         ruleLabel: sub.remark || rule.name || '合集 ' + (ruleIndex + 1),
                         aiPromptTemplate: String(sub.aiPromptTemplate || ''),
                     });

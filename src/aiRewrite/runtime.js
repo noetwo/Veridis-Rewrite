@@ -95,7 +95,7 @@ function finish({ task, accepted, error }) {
     const notices = [];
     if (task.skippedOversized) notices.push(task.skippedOversized + ' 处超出正文或请求长度上限，已跳过');
     if (task.rejectedPatches) notices.push('忽略无效返回 ' + task.rejectedPatches + ' 处');
-    if (task.protectedDialogue) notices.push('已保留含对白的原文 ' + task.protectedDialogue + ' 处');
+    if (task.scopeRejections) notices.push('已拦截越界改写 ' + task.scopeRejections + ' 处');
     if (accepted) task.aiRun = {
         mode: task.inspected ? task.aiSettings.semanticMode : task.aiSettings.semanticRules?.length ? 'skipped' : 'precise',
         partial: !!task.skippedOversized,
@@ -106,7 +106,7 @@ function finish({ task, accepted, error }) {
         notifyAiRewriteStatus(notices.length ? 'warning' : 'success', title,
             appendManualPreservedTailNotice(task, [detail, ...notices].join(' · ')));
     };
-    if (task.aiSettings.semanticRules?.length && !task.automatic
+    if ((task.aiSettings.semanticRules?.length || (task.scopeRejections && task.claimedMeta)) && !task.automatic
         && !task.items.some(item => accepted?.has(item.id) && accepted.get(item.id) !== item.text)) {
         // A manual rerun can refer to the retained original. No patch must leave the live revision intact.
         if (error) notifyAiRewriteStatus('error', '巡检未完成', error);

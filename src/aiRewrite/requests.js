@@ -6,7 +6,7 @@ import { redactAiRequestCredentials } from './communicationMonitor.js';
 import { isAiRewriteRequestFormatError, isBadRequestError, requestAiRewrite } from './generation.js';
 import { groupRewriteItemsByPrompt, normalizeLimit, renderPrompt } from './planning.js';
 import { isAiRewriteResponseFormatError, parseAiResponse, parseSemanticResponse } from './response.js';
-import { groupSemanticItems, protectInspectionDialogue } from './semantic.js';
+import { groupSemanticItems, validateRewriteScopes } from './semantic.js';
 import { notifyAiRewriteProgress } from './status.js';
 
 async function requestGroup(task, group, offset, total) {
@@ -75,12 +75,11 @@ export async function requestRewriteGroups(task) {
         if (!result) return null;
         for (const [id, text] of result) accepted.set(id, text);
     }
-    if (inspect) {
-        task.protectedDialogue = protectInspectionDialogue(task.snapshotText, task.scope.editable,
-            task.items, accepted, task.semanticSources);
+    task.scopeRejections = validateRewriteScopes(task.snapshotText, task.scope, task.items, accepted, task.semanticSources);
+    if (inspect || task.scopeRejections) {
         recordAiRewriteDebug('parse-result', {
-            acceptedCount: accepted.size, rejectedCount: task.rejectedPatches + task.protectedDialogue,
-            protectedDialogue: task.protectedDialogue,
+            acceptedCount: accepted.size, rejectedCount: task.rejectedPatches + task.scopeRejections,
+            scopeRejections: task.scopeRejections,
             skippedCount: task.skippedOversized, semanticCount: task.semanticSources.size,
         });
     }

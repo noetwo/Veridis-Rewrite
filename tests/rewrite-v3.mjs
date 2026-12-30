@@ -8,7 +8,7 @@ import { generationLifecycle } from '../src/host/generationLifecycle.js';
 import { streamingRuntimeState } from '../src/host/streamingState.js';
 import { extensionName, defaultSettings } from '../src/settings/defaults.js';
 import { markRulesDataDirty } from '../src/rules/state.js';
-import { compileProcessors, countScopedProcessorMatches, applyScopedCompiledReplacements } from '../src/rules/engine.js';
+import { buildStreamingFrame, compileProcessors, countScopedProcessorMatches, applyScopedCompiledReplacements } from '../src/rules/engine.js';
 import { getMessageDiffMeta, writeMessageDiffAiStage } from '../src/diff/messageMeta.js';
 import { parseSemanticResponse, validateAiRewriteResponse } from '../src/aiRewrite/response.js';
 import { buildAiRewriteTaskCheck } from '../src/aiRewrite/task.js';
@@ -427,6 +427,119 @@ const memory = '她把他不喝咖啡这件事收进脑中的小抽屉。';
 const patch = { ruleId: 'sem-1', text: '她记住了他不喝咖啡。' };
 const removeSentence = { ruleId: 'sem-1', text: '' };
 const manual = () => runAiRewriteForMessageNow(0, { manual: true });
+
+for (const mode of ['precise', 'hybrid', 'full']) {
+    for (const [scope, reply, valid] of [
+        ['all', '他说：“别拉门。”', true],
+        ['narration', '他说：“别猛地拉门。”', true],
+        ['dialogue', '他猛地说：“别拉门。”', true],
+        ['narration', '他说：“别拉门。”', false],
+        ['dialogue', '他说：“别拉门。”', false],
+        ['narration', '他说：“走。”“别猛地拉门。”', false],
+        ['dialogue', '他猛地说：“别拉门。”她回答。', false],
+    ]) test(mode + ' ' + scope + ' 写回权限 ' + reply, async () => {
+        const source = '他猛地说：“别猛地拉门。”';
+        settings.rules[0].subRules = [{ ...rule('猛地', '回退', 'ai'), textScope: scope }];
+        inspect(mode, JSON.stringify({ 'hit-1': reply, 'hit-2': '抬头。' }));
+        chat.push({ is_user: false, mes: '<content>' + source + '猛地抬头。</content>' });
+        if (scope === 'dialogue') {
+            settings.rules[0].subRules.push(rule('抬头', '回退', 'ai'));
+        }
+        await manual();
+        assert.equal(prompts.length, 1);
+        assert.equal(chat[0].mes, '<content>' + (valid ? reply : source) + '抬头。</content>');
+        assert.equal(getMessageDiffMeta(chat[0]).aiSources.length, valid ? 2 : 1);
+    });
+}
+
+test('全局命中单独触发对白，未命中的另一段对白保持原文', async () => {
+    const second = '他说：“极其清楚”，又说：“等等。”';
+    chat.push({ is_user: false, mes: '<content>“极其清楚。”' + second + '</content>' });
+    inspect('precise', JSON.stringify({ 'hit-1': '“清楚。”', 'hit-2': '他说：“清楚”，又说：“走。”' }));
+    await manual();
+    assert.equal(chat[0].mes, '<content>“清楚。”' + second + '</content>');
+});
+
+test('全局与仅旁白按实际命中合并权限，单引号不冻结旁白', async () => {
+    settings.rules[0].subRules = [{ ...rule('猛地', '', 'ai'), textScope: 'narration' }, rule('简直', '', 'ai')];
+    inspect('precise', JSON.stringify({ 'hit-1': '他说：“不可理喻。”', 'hit-2': '他说：“别拉门。”', 'hit-3': '他写下‘已通过’。' }));
+    chat.push({ is_user: false, mes: '<content>他猛地说：“简直不可理喻。”他猛地说：“别猛地拉门。”他猛地写下‘已审核’。</content>' });
+    await manual();
+    assert.equal(chat[0].mes, '<content>他说：“不可理喻。”他猛地说：“别猛地拉门。”他写下‘已通过’。</content>');
+});
+
+test('排除词只阻止本条子规则，常规命中和失败回退均使用有效位置', async () => {
+    settings.rules[0].subRules = [{ ...rule('死命', '使劲', 'ai'), excludes: ['死命令'] }];
+    const source = '下了死命令，随后死命拉门。';
+    chat.push({ is_user: false, mes: '<content>' + source + '</content>' });
+    inspect('precise', '{"hit-1":"下了严令，随后拉门。"}');
+    await manual();
+    assert.equal(chat[0].mes, '<content>' + source + '</content>');
+    assert.equal(prompts.length, 1);
+    inspect('precise', '{"hit-1":"下了死命令，随后拉门。"}');
+    await manual();
+    assert.equal(chat[0].mes, '<content>下了死命令，随后拉门。</content>');
+    globalThis.TavernHelper.generateRaw = async () => { throw new Error('offline'); };
+    await manual();
+    assert.equal(chat[0].mes, '<content>下了死命令，随后使劲拉门。</content>');
+});
+
+test('仅剩排除词不触发混合，全文巡检仍可独立命中', async () => {
+    settings.rules[0].subRules = [{ ...rule('死命', '', 'ai'), excludes: ['死命令'] }];
+    chat.push({ is_user: false, mes: '<content>下了死命令。</content>' });
+    inspect('hybrid');
+    await manual();
+    assert.equal(prompts.length, 0);
+    inspect('full', JSON.stringify({ s1: { ...patch, text: '下了严令。' } }));
+    await manual();
+    assert.equal(prompts.length, 1);
+    assert.equal(chat[0].mes, '<content>下了严令。</content>');
+});
+
+test('未闭合的预览不写回，完整帧只预览允许的命中，保留程序结果', () => {
+    settings.rules[0].subRules = [
+        { ...rule('甲', '乙'), textScope: 'narration' },
+        { ...rule('甲', '丙', 'ai'), textScope: 'dialogue', excludes: ['甲方'] },
+    ];
+    const session = { streamingChoices: new Map() };
+    const source = '<content>甲说：“甲方甲。”</content>';
+    buildStreamingFrame(source.slice(0, source.indexOf('方')), session);
+    assert.equal(buildStreamingFrame(source, session), '<content>乙说：“甲方丙。”</content>');
+    assert.equal(session.streamingFrame.originalText, source);
+    assert.equal(session.streamingFrame.programText, '<content>乙说：“甲方甲。”</content>');
+});
+
+test('多个正文块分别识别对白，不跨过隐藏文本匹配排除词', () => {
+    settings.rules[0].subRules = [{ ...rule('甲', '', 'ai'), textScope: 'dialogue', excludes: ['甲方'] }];
+    const source = '<content>“甲。</content>“甲”<content>甲”后说：“甲<UpdateVariable>方”</UpdateVariable>甲方。”</content>';
+    const matches = collectAiMatches(source, settings, settings.aiRewrite);
+    assert.deepEqual(matches.map(m => m.start), [source.indexOf('甲<')]);
+});
+
+test('精准越界不触发 AI 回退，独立的程序替换照常生效', async () => {
+    settings.rules[0].subRules = [{ ...rule('甲', '回退', 'ai'), textScope: 'dialogue' }, rule('普通', '已处理')];
+    chat.push({ is_user: false, mes: '<content>他说：“甲。”普通。</content>' });
+    inspect('precise', '{"hit-1":"她说：“乙。”"}');
+    await manual();
+    assert.equal(chat[0].mes, '<content>他说：“甲。”已处理。</content>');
+    assert.equal(prompts.length, 1);
+});
+
+test('同一分句内的排除短语不能被互换或复制，另一个直接命中的子规则可以修改它', async () => {
+    const original = '<content>甲一甲二甲。</content>';
+    settings.rules[0].subRules = [{ ...rule('甲', '', 'ai'), excludes: ['甲一', '甲二'] }];
+    chat.push({ is_user: false, mes: original });
+    for (const text of ['甲二甲一。', '甲一甲二甲二。']) {
+        inspect('precise', JSON.stringify({ 'hit-1': text }));
+        await manual();
+        assert.equal(chat[0].mes, original);
+    }
+    settings.rules[0].subRules.push(rule('甲二', '', 'ai'));
+    markRulesDataDirty();
+    inspect('precise', '{"hit-1":"甲一乙二。"}');
+    await manual();
+    assert.equal(chat[0].mes, '<content>甲一乙二。</content>');
+});
 
 for (const [mode, input, reply, title, detail] of [
     ['precise','极其清晰。', { 'hit-1':'清晰。' },'精准改写完成','常规改写 1 句'],

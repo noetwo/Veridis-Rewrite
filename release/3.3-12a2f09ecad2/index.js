@@ -1716,6 +1716,64 @@ function getEditableScopeRanges(text, settings = {}, ranges = collectScopeRanges
   return editable;
 }
 
+// src/rules/model.js
+function normalizeTextScope(value) {
+  return value === "narration" || value === "dialogue" ? value : "all";
+}
+function normalizeExcludes(values) {
+  if (!Array.isArray(values))
+    return [];
+  return [...new Set(values.filter((v) => typeof v === "string").flatMap((v) => v.split(/\r?\n/)).map((v) => v.trim()).filter(Boolean))];
+}
+function normalizeRuleActivationWarning(value = "") {
+  return String(value ?? "").trim();
+}
+function getRuleActivationWarning(rule) {
+  return normalizeRuleActivationWarning(rule?.activationWarning);
+}
+function isRuleActivationWarningEnabled(rule) {
+  return getRuleActivationWarning(rule) !== "" && rule?.activationWarningEnabled === true;
+}
+function normalizeRuleActivationSafety(rule, options = {}) {
+  const next = rule && typeof rule === "object" && !Array.isArray(rule) ? { ...rule } : {};
+  const activationWarning = getRuleActivationWarning(next);
+  const activationWarningEnabled = activationWarning !== "" && next.activationWarningEnabled === true;
+  if (activationWarning) {
+    next.activationWarning = activationWarning;
+    next.activationWarningEnabled = activationWarningEnabled;
+    if (activationWarningEnabled && (options.resetRiskyEnabled === true || next.enabled === undefined)) {
+      next.enabled = false;
+    } else if (next.enabled === undefined) {
+      next.enabled = true;
+    }
+  } else {
+    delete next.activationWarning;
+    delete next.activationWarningEnabled;
+    if (next.enabled === undefined)
+      next.enabled = true;
+  }
+  return next;
+}
+function buildRuleActivationConfirmMessage(rules) {
+  return [...new Set((Array.isArray(rules) ? rules : [rules]).filter(isRuleActivationWarningEnabled).map(getRuleActivationWarning).filter(Boolean))].join(`
+
+`);
+}
+function parseInputToWords(text, mode = "text", options = {}) {
+  if (!text)
+    return [];
+  const isTarget = options.isTarget !== false;
+  if (mode === "regex" || mode === "simple") {
+    const words = text.split(`
+`).map((w) => w.trim());
+    return isTarget ? words.filter((w) => w) : words;
+  }
+  const noQuotes = text.replace(/['\"‘’”“”]/g, " ");
+  const textWords = isTarget ? noQuotes.split(/[\s,，、\n]+/) : noQuotes.split(/[,\n，、]/);
+  const words = textWords.map((w) => w.trim());
+  return isTarget ? words.filter((w) => w) : words;
+}
+
 // src/rules/compile.js
 function escapeRegExpLiteral2(value) {
   return String(value ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1758,7 +1816,7 @@ function compileLiterals(targets, options) {
       return escapeRegExpLiteral2(target);
     const variants = getChineseTextVariants(target, options.zhVariantOptions);
     const pattern = buildChineseVariantPattern(target, options.zhVariantOptions, variants);
-    const entry = { matchRegex: new RegExp("^(?:" + pattern + ")$", "u"), replacements: targets.get(target) };
+    const entry = { matchRegex: new RegExp("^(?:" + pattern + ")$", "u"), candidates: targets.get(target) };
     for (const length of new Set(variants.map((s) => s.length))) {
       if (!byLength.has(length))
         byLength.set(length, []);
@@ -1766,7 +1824,8 @@ function compileLiterals(targets, options) {
     }
     return pattern;
   });
-  return { kind: "text", regex: new RegExp(patterns.join("|"), "gmu"), replacerMap: targets, targetEntriesByLength: byLength };
+  const scoped = [...targets.values()].some((entries) => entries.some((entry) => entry.filter && entry.filter.textScope !== "all"));
+  return { kind: "text", regex: new RegExp(patterns.join("|"), "gmu"), replacerMap: targets, targetEntriesByLength: byLength, scoped };
 }
 function compileProcessors(rules = [], options = {}) {
   const dataProcessors = [], previewProcessors = [], aiMatchers = [];
@@ -1780,17 +1839,25 @@ function compileProcessors(rules = [], options = {}) {
       const mode = sub.mode || "text";
       const ai = sub.rewriteMode === "ai";
       const replacements = Array.isArray(sub.replacements) ? [...sub.replacements] : [];
+      const textScope = normalizeTextScope(sub.textScope);
+      const patterns = normalizeExcludes(sub.excludes).map((word) => new RegExp("(?=(" + literal(word, options) + "))", "gu"));
+      const filter = textScope === "all" && !patterns.length ? null : { textScope, patterns };
+      const candidate = { kind: "simple", replacements, filter };
       for (const target of sub.targets) {
         if (typeof target !== "string" || !target)
           continue;
         try {
-          if (mode === "text")
-            (ai ? previewWords : programWords).set(target, replacements);
+          if (mode === "text") {
+            const words = ai ? previewWords : programWords;
+            if (!words.has(target))
+              words.set(target, []);
+            words.get(target).unshift(candidate);
+          }
           if (mode === "text" && !ai)
             continue;
           const regex = compilePattern(target, mode, options);
           if (mode !== "text") {
-            (ai ? previewProcessors : dataProcessors).push({ regex, kind: mode, replacements });
+            (ai ? previewProcessors : dataProcessors).push({ regex, kind: mode, replacements, filter, scoped: textScope !== "all" });
           }
           if (ai)
             aiMatchers.push({
@@ -1798,6 +1865,7 @@ function compileProcessors(rules = [], options = {}) {
               mode,
               target,
               replacements,
+              filter,
               ruleIndex,
               subRuleIndex,
               ruleName: rule.name || "",
@@ -1815,6 +1883,91 @@ function compileProcessors(rules = [], options = {}) {
   if (previewWords.size)
     previewProcessors.unshift(compileLiterals(previewWords, options));
   return { dataProcessors, previewProcessors, aiMatchers, textTargetCount: programWords.size };
+}
+
+// src/rules/matchScope.js
+var pairs = new Map([["“", "”"], ["「", "」"], ["『", "』"], ['"', '"'], ["＂", "＂"]]);
+function collectDialogueRanges(text, scope) {
+  const ranges = [], openings = [], stack = [];
+  const editable = scope?.editable ?? [{ start: 0, end: text.length }];
+  let segment = 0;
+  for (const { start, end } of editable) {
+    while (scope?.segments?.[segment]?.end <= start) {
+      segment++;
+      stack.length = 0;
+    }
+    const tokens = /\\["\\]|<!--[\s\S]*?-->|<[^<>]*>|```[\s\S]*?```|`[^`\n]*`|[“”「」『』"＂]/gu;
+    for (const match of text.slice(start, end).matchAll(tokens)) {
+      const token = match[0], index = start + match.index;
+      if (stack.at(-1)?.close === token) {
+        stack.pop().end = index + 1;
+      } else if (pairs.has(token)) {
+        const opening = { start: index, close: pairs.get(token) };
+        openings.push(opening);
+        stack.push(opening);
+      }
+    }
+  }
+  for (const { start, end } of openings) {
+    if (end && start >= (ranges.at(-1)?.end ?? 0))
+      ranges.push({ start, end });
+  }
+  return ranges;
+}
+function firstAfter(ranges, start) {
+  let left = 0, right = ranges.length;
+  while (left < right) {
+    const mid = left + right >>> 1;
+    if (ranges[mid].end <= start)
+      left = mid + 1;
+    else
+      right = mid;
+  }
+  return left;
+}
+function createMatchFilter(text, scope, quotes) {
+  const exceptions = new Map;
+  return (filter, start, end, skipped) => {
+    if (!filter)
+      return true;
+    if (filter.textScope !== "all") {
+      quotes ??= collectDialogueRanges(text, scope);
+      const quote = quotes[firstAfter(quotes, start)];
+      if (filter.textScope === "dialogue") {
+        if (!quote || start <= quote.start || end >= quote.end)
+          return false;
+      } else if (quote && quote.start < end)
+        return false;
+    }
+    if (!filter.patterns.length)
+      return true;
+    if (!exceptions.has(filter)) {
+      const ranges = [];
+      for (const pattern of filter.patterns) {
+        for (const hit of text.matchAll(pattern)) {
+          const left = hit.index, right = left + hit[1].length;
+          if (!scope || scope.editable.some((r) => left >= r.start && right <= r.end)) {
+            ranges.push({ start: left, end: right });
+          }
+        }
+      }
+      ranges.sort((a, b) => a.start - b.start || b.end - a.end);
+      const ordered = [];
+      for (const range of ranges) {
+        if (!ordered.length || range.end > ordered.at(-1).end)
+          ordered.push(range);
+      }
+      exceptions.set(filter, ordered);
+    }
+    const ranges = exceptions.get(filter);
+    const first = firstAfter(ranges, start);
+    if (!ranges[first] || ranges[first].start >= end)
+      return true;
+    if (skipped)
+      for (let i = first;ranges[i]?.start < end; i++)
+        skipped.add(ranges[i]);
+    return false;
+  };
 }
 
 // src/rules/engine.js
@@ -1931,7 +2084,7 @@ function resolveProcessorReplacement(proc, match, args = [], options = {}) {
     const rep = pickProgramCandidate(reps, proc, match, options);
     return renderRegexReplacementTemplate(rep, matchedText, splitReplaceCallbackArgs(args));
   }
-  const reps = proc?.kind === "simple" ? proc.replacements : proc.replacerMap.get(match) ?? proc.targetEntriesByLength.get(match.length)?.find((entry) => entry.matchRegex.test(match))?.replacements;
+  const reps = proc.replacements;
   if (!reps || reps.length === 0)
     return "";
   const rep = pickProgramCandidate(reps, proc, match, options);
@@ -1951,10 +2104,46 @@ function projectTrackedRangesThroughReplacement(ranges, start, end, replacementL
     };
   });
 }
-function getReplaceCallbackOffset(args = []) {
-  const hasNamedGroups = typeof args[args.length - 1] === "object" && args[args.length - 1] !== null;
-  const offset = args[args.length - (hasNamedGroups ? 3 : 2)];
-  return Number.isInteger(offset) ? offset : -1;
+function* processorMatches(text, proc, allowed) {
+  const regex = new RegExp(proc.regex.source, proc.regex.flags);
+  let result;
+  while ((result = regex.exec(text)) !== null) {
+    const start = result.index, match = result[0];
+    if (!match) {
+      advanceRegexLastIndex(regex, text);
+      continue;
+    }
+    if (proc.kind !== "text") {
+      if (allowed(proc.filter, start, start + match.length)) {
+        const args = [...result.slice(1), start, text];
+        if (result.groups)
+          args.push(result.groups);
+        yield { start, match, candidate: proc, args };
+      }
+      continue;
+    }
+    regex.lastIndex = start;
+    for (let length = match.length;length; length--) {
+      const word = match.slice(0, length);
+      const eligible = (entry) => allowed(entry.filter, start, start + length);
+      let candidate = proc.replacerMap.get(word)?.find(eligible);
+      if (!candidate) {
+        for (const entry of proc.targetEntriesByLength.get(length) || []) {
+          if (entry.matchRegex.test(word))
+            candidate = entry.candidates.find(eligible);
+          if (candidate)
+            break;
+        }
+      }
+      if (candidate) {
+        regex.lastIndex = start + length;
+        yield { start, match: word, candidate };
+        break;
+      }
+    }
+    if (regex.lastIndex === start)
+      advanceRegexLastIndex(regex, text);
+  }
 }
 function applyCompiledReplacementsWithTrackedRanges(originalText, processors = [], ranges = [], options = {}) {
   const source = String(originalText ?? "");
@@ -1969,63 +2158,72 @@ function applyCompiledReplacementsWithTrackedRanges(originalText, processors = [
   let valid = trackedRanges.every((range) => Number.isInteger(range.start) && Number.isInteger(range.end) && range.start >= 0 && range.end >= range.start && range.end <= source.length);
   if (!valid)
     return { text: source, ranges: trackedRanges, valid: false };
-  (Array.isArray(processors) ? processors : []).forEach((proc) => {
+  let quotes = options.quotes;
+  let allowed = createMatchFilter(text, null, quotes);
+  for (const proc of Array.isArray(processors) ? processors : []) {
     if (!proc?.regex)
-      return;
-    let priorReplacementDelta = 0;
-    text = text.replace(proc.regex, (match, ...args) => {
-      if (!match)
-        return match;
-      const sourceStart = getReplaceCallbackOffset(args);
-      if (sourceStart < 0) {
-        valid = false;
-        return String(resolveProcessorReplacement(proc, match, args) ?? "");
-      }
-      const start = sourceStart + priorReplacementDelta;
-      const end = start + String(match).length;
+      continue;
+    let output = "", cursor = 0;
+    for (const { start: sourceStart, match, candidate, args } of processorMatches(text, proc, allowed)) {
+      const start = sourceStart + output.length - cursor;
+      const end = start + match.length;
       if (protectedRanges.some((range) => start < range.end && range.start < end))
-        return match;
-      const replacement = String(resolveProcessorReplacement(proc, match, args, {
+        continue;
+      const replacement = String(resolveProcessorReplacement(candidate, match, args, {
         ...options,
         occurrenceStart: sourceStart
       }) ?? "");
       if (protectedRanges.length)
         protectedRanges = projectTrackedRangesThroughReplacement(protectedRanges, start, end, replacement.length);
+      if (quotes?.length)
+        quotes = projectTrackedRangesThroughReplacement(quotes, start, end, replacement.length);
       if (trackedRanges.length)
         trackedRanges = projectTrackedRangesThroughReplacement(trackedRanges, start, end, replacement.length);
-      priorReplacementDelta += replacement.length - String(match).length;
-      return replacement;
-    });
-  });
+      output += text.slice(cursor, sourceStart) + replacement;
+      cursor = sourceStart + match.length;
+    }
+    if (cursor) {
+      text = output + text.slice(cursor);
+      allowed = createMatchFilter(text, null, quotes);
+    }
+  }
   return { text, ranges: trackedRanges, valid };
 }
-function countProcessorMatches(originalText, processors = []) {
+function countProcessorMatches(originalText, processors = [], quotes) {
   if (typeof originalText !== "string" || !originalText)
     return 0;
   let hitCount = 0;
   const protectedRanges = collectMvuStatusPlaceholderRanges(originalText);
+  const allowed = createMatchFilter(originalText, null, quotes);
   (Array.isArray(processors) ? processors : []).forEach((processor) => {
     if (!processor?.regex)
       return;
-    const regex = new RegExp(processor.regex.source, processor.regex.flags);
-    let match;
-    while ((match = regex.exec(originalText)) !== null) {
-      const matchedText = String(match[0] || "");
-      if (matchedText) {
-        if (!protectedRanges.some((range) => match.index < range.end && range.start < match.index + matchedText.length))
-          hitCount++;
-      } else
-        advanceRegexLastIndex(regex, originalText);
+    for (const { start, match } of processorMatches(originalText, processor, allowed)) {
+      if (!protectedRanges.some((range) => start < range.end && range.start < start + match.length))
+        hitCount++;
     }
   });
   return hitCount;
+}
+function programScopes(text, settings, processors) {
+  const editable = getEditableScopeRanges(text, settings);
+  if (editable.length < 2 || settings.scopeTagMode === "cleanse-inside" || !processors.some((p) => p.scoped))
+    return editable;
+  const quotes = collectDialogueRanges(text, { editable });
+  for (const range of editable) {
+    const local = quotes.filter((q) => q.start < range.end && range.start < q.end);
+    if (local.some((q) => q.start < range.start || q.end > range.end)) {
+      range.quotes = local.map((q) => ({ start: q.start - range.start, end: q.end - range.start }));
+    }
+  }
+  return editable;
 }
 function countScopedProcessorMatches(text, processors = [], settings = {}) {
   if (!text || !processors.length)
     return 0;
   let hits = 0;
-  for (const { start, end } of getEditableScopeRanges(text, settings)) {
-    hits += countProcessorMatches(text.slice(start, end), processors);
+  for (const { start, end, quotes } of programScopes(text, settings, processors)) {
+    hits += countProcessorMatches(text.slice(start, end), processors, quotes);
   }
   return hits;
 }
@@ -2045,7 +2243,7 @@ function applyScopedCompiledReplacementsWithTrackedRanges(originalText, processo
     return { text: source, ranges: [...ranges], valid };
   const tracked = [];
   let cursor = 0, text = "";
-  const append = (start, end, editable) => {
+  const append = (start, end, editable, quotes) => {
     if (end <= start)
       return;
     const local = ranges.filter((r) => r.start >= start && r.end <= end).map((r) => ({ ...r, start: r.start - start, end: r.end - start }));
@@ -2053,6 +2251,7 @@ function applyScopedCompiledReplacementsWithTrackedRanges(originalText, processo
     const result = editable ? applyCompiledReplacementsWithTrackedRanges(segment, processors, local, {
       ...options,
       scopeStart: start,
+      quotes,
       protectedRanges: options.protectedRanges?.filter((r) => r.start < end && r.end > start).map((r) => ({ start: Math.max(r.start - start, 0), end: Math.min(r.end, end) - start }))
     }) : { text: segment, ranges: local, valid: true };
     valid &&= result.valid;
@@ -2060,9 +2259,9 @@ function applyScopedCompiledReplacementsWithTrackedRanges(originalText, processo
       tracked.push({ ...range, start: text.length + range.start, end: text.length + range.end });
     text += result.text;
   };
-  for (const { start, end } of getEditableScopeRanges(source, settings)) {
+  for (const { start, end, quotes } of programScopes(source, settings, processors)) {
     append(cursor, start, false);
-    append(start, end, true);
+    append(start, end, true, quotes);
     cursor = end;
   }
   append(cursor, source.length, false);
@@ -3541,194 +3740,6 @@ function splitTextRangeIntoSentences(text, range, { groupInline = false } = {}) 
   return sentences;
 }
 
-// src/aiRewrite/boundaryDialogue.js
-var directQuote = String.raw`(?:“[^“”]*”|‘[^‘’]*’|「[^「」]*」|『[^『』]*』|«[^«»]*»|‹[^‹›]*›|〝[^〝〞]*〞|＂[^＂]*＂|＇[^＇]*＇|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')`;
-var leadingQuote = new RegExp("^\\s*(" + directQuote + ")", "u");
-var trailingQuote = new RegExp("(" + directQuote + ")\\s*$", "u");
-var trailingQuoteWithStop = new RegExp("(" + directQuote + ")([\\p{L}]{0,13}[，,。！？!?]+)\\s*$", "u");
-var quoteKey = (value) => value.replace(/\s|…|\.{3,}/gu, "");
-function trimCopiedLeadingContext(source, replacement, replacements, rewritten) {
-  const prefix = rewritten.match(new RegExp("^([\\p{L}]{0,24})(" + directQuote + "(?:[和与、]" + directQuote + ")*)", "u"));
-  if (!prefix || !/[\p{L}]/u.test(rewritten.slice(prefix[0].length)))
-    return rewritten;
-  const quotes = [...prefix[2].matchAll(new RegExp(directQuote, "gu"))];
-  if (quotes.some((q) => !/^[\p{L}\p{N}]{1,12}$/u.test(q[0].slice(1, -1))))
-    return rewritten;
-  if (!prefix[1] && quotes.length < 2)
-    return rewritten;
-  const before = source.slice(0, replacement.start);
-  const anchor = before.match(new RegExp("(" + (prefix[1] ? "[\\p{L}，,]{1,26}" : "") + directQuote + "(?:[和与、]" + directQuote + ")*)\\s*$", "u"));
-  if (!anchor || anchor[1].replace(/[，,]/gu, "") !== prefix[0])
-    return rewritten;
-  const start = anchor.index;
-  if (replacements.some((other) => other !== replacement && other.start < replacement.start && other.end > start && String(other.rewritten ?? "") !== source.slice(other.start, other.end)))
-    return rewritten;
-  return rewritten.slice(prefix[0].length);
-}
-function trimSubjectAcrossSound(source, replacement, replacements, ranges, rewritten) {
-  const original = source.slice(replacement.start, replacement.end);
-  const action = original.match(/^一声([^，,。！？!?；;\r\n]{4,40})(?=[，,。！？!?；;])/u)?.[1];
-  if (!action)
-    return rewritten;
-  const position = rewritten.indexOf(action);
-  const subject = rewritten.slice(0, position);
-  if (position < 2 || !/^[\p{L}]{2,12}$/u.test(subject))
-    return rewritten;
-  const before = source.slice(0, replacement.start), quote = before.match(trailingQuote);
-  if (!quote || !/^[\p{L}]{1,8}$/u.test(quote[1].slice(1, -1)))
-    return rewritten;
-  const quoteStart = quote.index + quote[0].indexOf(quote[1]);
-  const left = before.slice(0, quoteStart).trimEnd();
-  if (!left.endsWith(subject) || !ranges.some((range) => range.start === quoteStart && range.end === quoteStart + quote[1].length))
-    return rewritten;
-  const anchorStart = left.length - subject.length;
-  if (ranges.some((range) => range.start < left.length && range.end > anchorStart) || replacements.some((other) => other !== replacement && other.start < replacement.start && other.end > anchorStart && String(other.rewritten ?? "") !== source.slice(other.start, other.end)))
-    return rewritten;
-  return rewritten.slice(position);
-}
-function trimCompletedQuotedTerm(source, replacement, replacements, ranges) {
-  const original = source.slice(replacement.start, replacement.end);
-  const rewritten = String(replacement.rewritten ?? "");
-  if (!/(?:称之为|称为|叫作|叫做)$/u.test(original))
-    return rewritten;
-  const following = source.slice(replacement.end, replacement.end + 800);
-  const term = following.match(leadingQuote);
-  if (!term || term.index !== 0 || !/^[\p{L}\p{N}]{1,12}$/u.test(term[1].slice(1, -1)))
-    return rewritten;
-  const bridge = following.slice(term[0].length).match(/^的([\p{L}]{2,12})[，,]/u);
-  if (!bridge)
-    return rewritten;
-  const speechOffset = term[0].length + bridge[0].length;
-  const speech = following.slice(speechOffset).match(leadingQuote);
-  if (!speech || !/[。！？!?]/u.test(speech[1]))
-    return rewritten;
-  const end = replacement.end + speechOffset + speech[0].length;
-  if (replacements.some((other) => other !== replacement && other.start < end && other.end > replacement.end && String(other.rewritten ?? "") !== source.slice(other.start, other.end)))
-    return rewritten;
-  const termStart = replacement.end + term[0].indexOf(term[1]);
-  const speechStart = replacement.end + speechOffset + speech[0].indexOf(speech[1]);
-  if (![[termStart, term[1]], [speechStart, speech[1]]].every(([start, quote]) => ranges.some((range) => range.start === start && range.end === start + quote.length)))
-    return rewritten;
-  const copy = rewritten.match(trailingQuote);
-  if (!copy || quoteKey(copy[1]) !== quoteKey(speech[1]))
-    return rewritten;
-  const beforeCopy = rewritten.slice(0, copy.index);
-  const noun = bridge[1];
-  const suffix = beforeCopy.match(/[，,]\s*$/u);
-  if (!suffix || !beforeCopy.slice(0, suffix.index).endsWith(noun))
-    return rewritten;
-  const kept = beforeCopy.slice(0, suffix.index - noun.length);
-  if (!/[\p{L}\p{N}]$/u.test(kept) || /[。！？!?，,；;：:<>`]/u.test(kept) || protectedRanges(kept).length || original.includes(noun))
-    return rewritten;
-  return kept;
-}
-function protectedRanges(text) {
-  const pattern = /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\r\n]*(?:`|(?=\r?\n|$))|"(?:\\[\s\S]|[^"\\])*(?:"|$)|'(?:\\[\s\S]|[^'\\])*(?:'|$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|«[^»]*(?:»|$)|‹[^›]*(?:›|$)|〝[^〞]*(?:〞|$)|＂[^＂]*(?:＂|$)|＇[^＇]*(?:＇|$)|<!--[\s\S]*?(?:-->|$)|<[^>]*>/gu;
-  return [...text.matchAll(pattern)].map((match) => ({ start: match.index, end: match.index + match[0].length }));
-}
-function trimCopiedBoundaryDialogue(sourceText, replacements) {
-  const source = String(sourceText ?? "");
-  const ranges = protectedRanges(source);
-  let removedCount = 0;
-  const repaired = replacements.map((replacement) => {
-    const original = source.slice(replacement.start, replacement.end);
-    let rewritten = String(replacement.rewritten ?? "");
-    if (!original.trim() || /[“”‘’「」『』"'`<>«»‹›〝〞＂＇]/u.test(original) || ranges.some((range) => range.start < replacement.end && replacement.start < range.end))
-      return replacement;
-    if (!rewritten.trim() && /^[，,]/u.test(original) && /[。！？!?]\s*$/u.test(original)) {
-      const before = source.slice(0, replacement.start), quote = before.match(trailingQuote);
-      if (quote) {
-        const quoteStart = quote.index + quote[0].indexOf(quote[1]);
-        const nominal = before.slice(0, quoteStart).match(/(?:^|[。！？!?\n])\s*((?:那|这)?一声[^。！？!?，,\n]{0,30}的)\s*$/u);
-        if (nominal && ranges.some((range) => range.start === quoteStart && range.end === quoteStart + quote[1].length) && !replacements.some((other) => other !== replacement && other.start < replacement.start && other.end > quoteStart && String(other.rewritten ?? "") !== source.slice(other.start, other.end)))
-          return { ...replacement, rewritten: original, strategy: "boundary-dialogue-rejected" };
-      }
-    }
-    if (/(?:名为|称之为|称为|叫作|叫做)\s*$/u.test(original)) {
-      const following = source.slice(replacement.end), quote = following.match(leadingQuote);
-      const term = quote?.[1].slice(1, -1);
-      if (term && /^[\p{L}\p{N}]{2,12}$/u.test(term) && !original.includes(term) && rewritten.includes(term) && !protectedRanges(rewritten).some((range) => rewritten.slice(range.start, range.end).includes(term))) {
-        const start = replacement.end + quote[0].indexOf(quote[1]);
-        const end = start + quote[1].length;
-        if (ranges.some((range) => range.start === start && range.end === end) && !replacements.some((other) => other !== replacement && other.start < end && other.end > replacement.end && String(other.rewritten ?? "") !== source.slice(other.start, other.end)))
-          return { ...replacement, rewritten: original, strategy: "boundary-dialogue-rejected" };
-      }
-    }
-    const leadingTrimmed = trimCopiedLeadingContext(source, replacement, replacements, rewritten);
-    const subjectTrimmed = leadingTrimmed !== rewritten ? leadingTrimmed : trimSubjectAcrossSound(source, replacement, replacements, ranges, rewritten);
-    const completed = subjectTrimmed !== rewritten ? subjectTrimmed : trimCompletedQuotedTerm(source, replacement, replacements, ranges);
-    let trimmed = completed !== rewritten;
-    if (trimmed) {
-      rewritten = completed;
-      removedCount++;
-    }
-    const neighbors = [];
-    for (const before of [true, false]) {
-      const context = before ? source.slice(0, replacement.start) : source.slice(replacement.end);
-      const neighbor = context.match(before ? trailingQuote : leadingQuote);
-      if (!neighbor || !quoteKey(neighbor[1].slice(1, -1)))
-        continue;
-      const start = (before ? 0 : replacement.end) + neighbor.index + neighbor[0].indexOf(neighbor[1]);
-      const end = start + neighbor[1].length;
-      if (!ranges.some((range) => range.start === start && range.end === end) || replacements.some((other) => other.start < end && start < other.end && String(other.rewritten ?? "") !== source.slice(other.start, other.end)))
-        continue;
-      neighbors.push(quoteKey(neighbor[1]));
-    }
-    for (const isStart of [true, false]) {
-      while (true) {
-        let copy = rewritten.match(isStart ? leadingQuote : trailingQuote);
-        if (!copy && !isStart && !/[，,。.!！?？；;：:]\s*$/u.test(original)) {
-          const punctuated = rewritten.match(trailingQuoteWithStop);
-          if (punctuated) {
-            const following = source.slice(replacement.end);
-            const anchor = following.match(leadingQuote);
-            const stop = punctuated[2];
-            const suffix = following.slice(anchor?.[0].length || 0);
-            const omittedLink = anchor && /^[\p{L}\p{N}]{1,12}$/u.test(anchor[1].slice(1, -1)) && /^[\p{L}]{1,12}[，,。！？!?]+$/u.test(stop) && !stop.startsWith("的") && suffix.startsWith("的" + stop);
-            const end = replacement.end + (anchor?.[0].length || 0) + stop.length + (omittedLink ? 1 : 0);
-            if (anchor && quoteKey(anchor[1]) === quoteKey(punctuated[1]) && (suffix.startsWith(stop) || omittedLink) && !replacements.some((other) => other !== replacement && other.start < end && other.end > replacement.end && String(other.rewritten ?? "") !== source.slice(other.start, other.end)))
-              copy = punctuated;
-          }
-        }
-        if (!copy || !neighbors.includes(quoteKey(copy[1])))
-          break;
-        const quoteStart = copy.index + copy[0].indexOf(copy[1]);
-        const quoteEnd = quoteStart + copy[1].length;
-        if (!protectedRanges(rewritten).some((range) => range.start === quoteStart && range.end === quoteEnd))
-          break;
-        let remaining = isStart ? rewritten.slice(copy[0].length) : rewritten.slice(0, copy.index);
-        if (isStart && /^\s*的/u.test(remaining))
-          break;
-        if (isStart && /^[\p{L}\p{N}]{1,12}$/u.test(copy[1].slice(1, -1))) {
-          const following = source.slice(replacement.end), anchor = following.match(leadingQuote);
-          if (anchor && quoteKey(anchor[1]) === quoteKey(copy[1]) && following.slice(anchor[0].length).startsWith("的" + remaining))
-            break;
-        }
-        if (!isStart) {
-          if (!/[:：]\s*$/u.test(original))
-            remaining = remaining.replace(/[ \t]*(?:[:：]\s*)+$/u, "");
-          const ending = original.match(/[，,。.!！?？；;：:]\s*$/u)?.[0].trim();
-          if (ending && !/[，,。.!！?？；;：:]\s*$/u.test(remaining))
-            remaining = remaining.trimEnd() + ending;
-        }
-        if (!/[\p{L}\p{N}]/u.test(remaining))
-          break;
-        rewritten = remaining;
-        removedCount++;
-        trimmed = true;
-      }
-    }
-    const interiorCopy = protectedRanges(rewritten).some((range) => {
-      const token = rewritten.slice(range.start, range.end);
-      return new RegExp("^" + directQuote + "$", "u").test(token) && neighbors.includes(quoteKey(token)) && quoteKey(source.slice(replacement.end).match(leadingQuote)?.[1] || "") === quoteKey(token) && /[，,]\s*$/u.test(rewritten.slice(0, range.start)) && /^\s*[，,]/u.test(rewritten.slice(range.end)) && /[\p{L}\p{N}]/u.test(rewritten.slice(0, range.start)) && /[\p{L}\p{N}]/u.test(rewritten.slice(range.end));
-    });
-    if (interiorCopy)
-      return { ...replacement, rewritten: original, strategy: "boundary-dialogue-rejected" };
-    return trimmed ? { ...replacement, rewritten, strategy: "boundary-dialogue-trimmed" } : replacement;
-  });
-  return { replacements: repaired, removedCount };
-}
-
 // src/aiRewrite/semantic.js
 function getActiveSemanticRules(rules) {
   const active = new Map;
@@ -3808,39 +3819,91 @@ function groupSemanticItems(items, aiSettings, renderWindow) {
   plan(items, sourceLimit);
   return groups;
 }
-function protectInspectionDialogue(source, editable, items, accepted, sources) {
+function preservesExceptions(item, text) {
+  if (!item.exceptions?.length)
+    return true;
+  const separator = /[，,；;。！？!?“”「」『』"＂\n]/u;
+  const positions = new Map;
+  let previous = -1;
+  for (const { start, end } of [...item.exceptions].sort((a, b) => a.start - b.start)) {
+    const from = start - item.start;
+    const phrase = item.text.slice(from, end - item.start);
+    if (!phrase)
+      continue;
+    if (!positions.has(phrase)) {
+      const mapped = new Map;
+      let next = -1;
+      for (let at = item.text.indexOf(phrase);at >= 0; at = item.text.indexOf(phrase, at + 1)) {
+        next = text.indexOf(phrase, next + 1);
+        if (next < 0)
+          return false;
+        mapped.set(at, next);
+      }
+      if (text.includes(phrase, next + 1))
+        return false;
+      positions.set(phrase, mapped);
+    }
+    const at = positions.get(phrase).get(from);
+    if (at === undefined || at < previous || text.slice(0, at).split(separator).length !== item.text.slice(0, from).split(separator).length)
+      return false;
+    previous = at;
+  }
+  return true;
+}
+function respectsScope(item, text, quotes) {
+  if (text === item.text)
+    return true;
+  if (!preservesExceptions(item, text))
+    return false;
+  const onlySpeech = item.matches.length && item.matches.every((m) => m.textScope === "dialogue");
+  if (!quotes.length && !onlySpeech && !item.matches.some((m) => m.textScope === "narration"))
+    return true;
+  const delimiter = /([“”「」『』"＂])/u;
+  const original = item.text.split(delimiter), result = text.split(delimiter);
+  if (original.length !== result.length || !text.trim() && quotes.length)
+    return false;
+  let offset = item.start;
+  for (const [index, part] of original.entries()) {
+    const start = offset;
+    offset += part.length;
+    if (part === result[index])
+      continue;
+    if (index % 2)
+      return false;
+    const quote = quotes.find((q) => q.start < start && offset < q.end);
+    if (!quote) {
+      if (onlySpeech)
+        return false;
+      continue;
+    }
+    if (!item.matches.some((match) => {
+      const from = match.projectedStart ?? item.start + match.relativeStart;
+      const to = match.projectedEnd ?? from + match.matchedText.length;
+      return match.textScope !== "narration" && from < quote.end - 1 && to > quote.start + 1 && from < to;
+    }))
+      return false;
+  }
+  return true;
+}
+function validateRewriteScopes(source, scope, items, accepted, sources) {
   if (!accepted.size)
     return 0;
-  let visible = "";
-  for (const { start, end } of editable) {
-    visible += " ".repeat(start - visible.length) + source.slice(start, end);
-  }
-  const quotes = protectedRanges(visible.replace(/([a-z0-9])'(?=[a-z0-9])/gi, "$1 "));
+  const quotes = collectDialogueRanges(source, scope);
   let first = 0, blocked = 0;
-  for (const { id, start, end, matches } of items) {
-    const text = accepted.get(id);
+  for (const item of items) {
+    const text = accepted.get(item.id);
     if (text === undefined)
       continue;
-    while (first < quotes.length && quotes[first].end <= start)
+    while (first < quotes.length && quotes[first].end <= item.start)
       first++;
-    let offset = 0;
-    for (let i = first;i < quotes.length && quotes[i].start < end; i++) {
-      const quote = quotes[i];
-      if (text.trim() && matches.some((match) => {
-        const from = match.projectedStart ?? start + match.relativeStart;
-        return from < quote.end && (match.projectedEnd ?? from + match.matchedText.length) > quote.start;
-      }))
-        continue;
-      const fragment = source.slice(Math.max(start, quote.start), Math.min(end, quote.end));
-      const index = text.indexOf(fragment, offset);
-      if (index < 0) {
-        accepted.delete(id);
-        sources.delete(id);
-        blocked++;
-        break;
-      }
-      offset = index + fragment.length;
-    }
+    let last = first;
+    while (last < quotes.length && quotes[last].start < item.end)
+      last++;
+    if (respectsScope(item, text, quotes.slice(first, last)))
+      continue;
+    accepted.delete(item.id);
+    sources?.delete(item.id);
+    blocked++;
   }
   return blocked;
 }
@@ -4205,56 +4268,6 @@ function comparePresetPrompts(settings, manual = false) {
   dialog.scrollTop = 0;
 }
 
-// src/rules/model.js
-function normalizeRuleActivationWarning(value = "") {
-  return String(value ?? "").trim();
-}
-function getRuleActivationWarning(rule) {
-  return normalizeRuleActivationWarning(rule?.activationWarning);
-}
-function isRuleActivationWarningEnabled(rule) {
-  return getRuleActivationWarning(rule) !== "" && rule?.activationWarningEnabled === true;
-}
-function normalizeRuleActivationSafety(rule, options = {}) {
-  const next = rule && typeof rule === "object" && !Array.isArray(rule) ? { ...rule } : {};
-  const activationWarning = getRuleActivationWarning(next);
-  const activationWarningEnabled = activationWarning !== "" && next.activationWarningEnabled === true;
-  if (activationWarning) {
-    next.activationWarning = activationWarning;
-    next.activationWarningEnabled = activationWarningEnabled;
-    if (activationWarningEnabled && (options.resetRiskyEnabled === true || next.enabled === undefined)) {
-      next.enabled = false;
-    } else if (next.enabled === undefined) {
-      next.enabled = true;
-    }
-  } else {
-    delete next.activationWarning;
-    delete next.activationWarningEnabled;
-    if (next.enabled === undefined)
-      next.enabled = true;
-  }
-  return next;
-}
-function buildRuleActivationConfirmMessage(rules) {
-  return [...new Set((Array.isArray(rules) ? rules : [rules]).filter(isRuleActivationWarningEnabled).map(getRuleActivationWarning).filter(Boolean))].join(`
-
-`);
-}
-function parseInputToWords(text, mode = "text", options = {}) {
-  if (!text)
-    return [];
-  const isTarget = options.isTarget !== false;
-  if (mode === "regex" || mode === "simple") {
-    const words = text.split(`
-`).map((w) => w.trim());
-    return isTarget ? words.filter((w) => w) : words;
-  }
-  const noQuotes = text.replace(/['\"‘’”“”]/g, " ");
-  const textWords = isTarget ? noQuotes.split(/[\s,，、\n]+/) : noQuotes.split(/[,\n，、]/);
-  const words = textWords.map((w) => w.trim());
-  return isTarget ? words.filter((w) => w) : words;
-}
-
 // src/rules/view.js
 function formatReplacementCandidatePreview(value) {
   const normalized = String(value ?? "").replace(/\r/g, "");
@@ -4274,12 +4287,11 @@ function getRewriteMode(sub) {
 function normalizeReplacementList(replacements) {
   return Array.isArray(replacements) ? replacements.map((value) => String(value ?? "")) : [];
 }
-function getRulePreviewTagText(mode = "text") {
-  if (mode === "regex")
-    return "正则";
-  if (mode === "simple")
-    return "简易";
-  return "普通";
+function getRulePreviewTagText(sub) {
+  const mode = sub.mode === "regex" ? "正则" : sub.mode === "simple" ? "简易" : "普通";
+  const scope = sub.textScope === "narration" ? "仅旁白" : sub.textScope === "dialogue" ? "仅对白" : "";
+  const count = normalizeExcludes(sub.excludes).length;
+  return [mode, scope, count ? "排除 " + count : ""].filter(Boolean).join(" · ");
 }
 function getRuleSourcePreviewText(sub = {}) {
   const mode = sub.mode || "text";
@@ -4314,7 +4326,7 @@ function buildRuleSearchResults(keyword) {
         ruleIndex,
         subRuleIndex,
         groupName: safeHtml(rule.name || `合集 ${ruleIndex + 1}`),
-        tagText: getRulePreviewTagText(mode),
+        tagText: getRulePreviewTagText(sub),
         sourcePreview: getRuleSourcePreviewText(sub),
         replacementPreview: formatReplacementPreview(sub.replacements || [], mode),
         isEnabled: rule.enabled !== false && sub.enabled !== false
@@ -4620,7 +4632,7 @@ function renderTags() {
     const maxPreview = 3;
     const subRulesHtml = subRules.slice(0, maxPreview).map((sub) => {
       const mode = sub.mode || "text";
-      const tagText = getRulePreviewTagText(mode);
+      const tagText = getRulePreviewTagText(sub);
       const tPreview = getRuleSourcePreviewText(sub);
       const rPreview = getRewriteMode(sub) === "ai" ? "AI 运行时生成" : formatReplacementPreview(sub.replacements || [], mode);
       const subEnabled = sub.enabled !== false;
@@ -4697,7 +4709,7 @@ function renderSubrulesToModal() {
     const checkedAttr = subEnabled ? "checked" : "";
     const moveUpDisabled = i === 0 ? "disabled" : "";
     const moveDownDisabled = i === rulesUiState.currentEditingSubrules.length - 1 ? "disabled" : "";
-    const badgeText = mode === "regex" ? "正则" : mode === "simple" ? "简易" : "普通";
+    const badgeText = getRulePreviewTagText(sub);
     const badgeHTML = `<span class="blai-mapping-badge">${badgeText}</span>`;
     const tPreview = getRuleSourcePreviewText(sub);
     const rPreview = formatReplacementPreview(sub.replacements || [], mode);
@@ -4748,8 +4760,8 @@ function openSingleRuleModal(index, options = {}) {
   let remark = "";
   let rewriteMode = "program";
   let aiPromptTemplate = "";
-  if (index >= 0 && rulesUiState.currentEditingSubrules[index]) {
-    const sub = rulesUiState.currentEditingSubrules[index];
+  const sub = rulesUiState.currentEditingSubrules[index];
+  if (sub) {
     mode = sub.mode || "simple";
     tStr = (sub.targets || []).join(mode === "text" ? ", " : `
 `);
@@ -4760,12 +4772,16 @@ function openSingleRuleModal(index, options = {}) {
   }
   $("#blai-modal-sub-mode").val(mode).data("current-mode", mode);
   $("#blai-modal-sub-rewrite-mode").val(rewriteMode);
+  $("#blai-modal-sub-scope").val(normalizeTextScope(sub?.textScope));
+  $("#blai-modal-sub-excludes").val(normalizeExcludes(sub?.excludes).join(`
+`));
   $("#blai-modal-sub-target").val(tStr);
   setSingleRuleReplacementEditor(mode, replacements);
   $("#blai-modal-sub-remark").val(remark);
   $("#blai-modal-sub-ai-prompt").val(aiPromptTemplate);
   $("#blai-modal-sub-mode").trigger("change");
   $("#blai-modal-sub-rewrite-mode").trigger("change");
+  $(".blai-subrule-modal-body").scrollTop(0);
   if (options.hideEditModal === true)
     $("#blai-rule-edit-modal").hide();
   $("#blai-subrule-edit-modal").css("display", "flex").hide().fadeIn(150);
@@ -5163,6 +5179,8 @@ function normalizeImportedRuleList(rules) {
         normalizedSub.enabled = true;
       if (!Array.isArray(normalizedSub.targets))
         normalizedSub.targets = [];
+      normalizedSub.textScope = normalizeTextScope(normalizedSub.textScope);
+      normalizedSub.excludes = normalizeExcludes(normalizedSub.excludes);
       if (!Array.isArray(normalizedSub.replacements))
         normalizedSub.replacements = [];
       normalizedSub.aiPromptTemplate = String(normalizedSub.aiPromptTemplate || "");
@@ -6339,7 +6357,7 @@ var subruleModeUIMap = {
 留空时，命中后会直接删除`
   },
   regex: {
-    hint: "适合复杂匹配和捕获组替换；每次命中会从替换项里随机选一个。",
+    hint: "按正则完整匹配判断范围和排除词。只需检查上下文时请用前后断言，捕获组用于替换。",
     targetPlaceholder: `正则匹配规则 (每行一条)
 支持裸模式 foo|bar 或 /foo|bar/gmu`,
     replacementPlaceholder: `替换模板（每行一条，支持随机；可用 $&、$1、$<名称>、\\n，可留空）
@@ -6391,11 +6409,13 @@ function applySubruleModeUI(rawMode) {
 function applySubruleRewriteModeUI() {
   const rewriteMode = $("#blai-modal-sub-rewrite-mode").val() === "ai" ? "ai" : "program";
   const isAiMode = rewriteMode === "ai";
+  const scope = $("#blai-modal-sub-scope").val();
+  const scopeHint = scope === "dialogue" ? "只改命中的对白，保留旁白。" : scope === "narration" ? "只改旁白，保留对白。" : "旁白和对白都可命中。";
+  $("#blai-modal-sub-scope-hint").text(scopeHint + "成对的双引号和直角引号内按对白处理，包括引用的词。单引号不单独划分对白。");
   $("#blai-modal-sub-rep-label").text(isAiMode ? "预览 / 失败回退替换" : "替换为");
-  $("#blai-modal-sub-rewrite-hint").text(isAiMode ? "生成中只做视觉预览，生成结束后把命中片段发给配置的 AI 接口局部改写。下方替换内容只用于预览和 AI 失败后的程序回退，不会发给 AI；想在回退时保留原文请填 $&。" : "沿用当前本地替换逻辑，生成结束后直接写入消息数据。");
+  $("#blai-modal-sub-rewrite-hint").text(isAiMode ? "生成结束后由 AI 改写。下方替换词仅用于预览和失败回退，不发送给 AI。填 $& 可在回退时保留原文。" : "沿用当前本地替换逻辑，生成结束后直接写入消息数据。");
   $("#blai-modal-sub-ai-prompt-field").prop("hidden", !isAiMode);
   $("#blai-modal-sub-ai-prompt").prop("disabled", !isAiMode);
-  $("#blai-modal-sub-ai-prompt-hint").text("只填写这条规则命中时的特殊处理。通用风格可在 AI 页的精准提示词或巡检补充要求里设置。");
 }
 function runRuleTransfer(isMove) {
   const { extension_settings, saveSettingsDebounced } = getAppContext();
@@ -6642,9 +6662,8 @@ function bindRuleEvents() {
   $(document).off("change", "#blai-modal-sub-mode").on("change", "#blai-modal-sub-mode", function() {
     applySubruleModeUI(String($(this).val() || "simple"));
   });
-  $(document).off("change", "#blai-modal-sub-rewrite-mode").on("change", "#blai-modal-sub-rewrite-mode", function() {
-    applySubruleRewriteModeUI();
-  });
+  const rewriteOptions = "#blai-modal-sub-rewrite-mode, #blai-modal-sub-scope";
+  $(document).off("change", rewriteOptions).on("change", rewriteOptions, applySubruleRewriteModeUI);
   $(document).off("input", "#blai-modal-sub-target").on("input", "#blai-modal-sub-target", () => {
     if ($("#blai-modal-sub-mode").val() === "regex")
       validateRegexTargetField();
@@ -6699,6 +6718,8 @@ function bindRuleEvents() {
     const previousSubRule = rulesUiState.currentSubruleEditIndex >= 0 ? rulesUiState.currentEditingSubrules[rulesUiState.currentSubruleEditIndex] : null;
     const subRule = {
       targets,
+      textScope: normalizeTextScope($("#blai-modal-sub-scope").val()),
+      excludes: normalizeExcludes([$("#blai-modal-sub-excludes").val()]),
       replacements,
       mode,
       rewriteMode,
@@ -7815,9 +7836,14 @@ function collectAiMatches(text, settings, aiSettings, options = {}) {
   if (!scope.editable.length)
     return [];
   const matches = [];
+  const allowed = createMatchFilter(source, scope);
+  const excluded = new Map;
   const matchers = options.compiledMatchers ?? compileAiMatchers(settings, options);
   for (const matcher of matchers) {
-    const { regex } = matcher;
+    const { regex, filter } = matcher;
+    if (filter?.patterns.length && !excluded.has(filter))
+      excluded.set(filter, new Set);
+    const skipped = excluded.get(filter);
     for (const segment of scope.segments) {
       regex.lastIndex = segment.start;
       let match;
@@ -7830,7 +7856,14 @@ function collectAiMatches(text, settings, aiSettings, options = {}) {
         const start = match.index, end = start + matchedText.length;
         if (end > segment.end || !isEditableRange(scope, start, end))
           continue;
-        matches.push({ ...matcher, matchedText, captures: match.slice(1), groups: match.groups ?? null, start, end });
+        if (!allowed(filter, start, end, skipped)) {
+          if (matcher.mode === "text") {
+            regex.lastIndex = start;
+            advanceRegexLastIndex(regex, source);
+          }
+          continue;
+        }
+        matches.push({ ...matcher, skipped, matchedText, captures: match.slice(1), groups: match.groups ?? null, start, end });
       }
     }
   }
@@ -7901,6 +7934,7 @@ function copyRawOccurrence(match, sentenceStart, sourceText, options) {
   return {
     ruleIndex: Number(match.ruleIndex),
     subRuleIndex: Number(match.subRuleIndex),
+    textScope: match.filter?.textScope ?? "all",
     aiPromptTemplate: String(match.aiPromptTemplate || ""),
     matchedText: String(match.matchedText || ""),
     relativeStart: match.start - sentenceStart,
@@ -7933,6 +7967,16 @@ function buildRewriteItems(text, matches, settings, aiSettings, options = {}) {
     const segment = segments.find((entry) => target.start >= entry.start && target.end <= entry.end);
     if (!segment)
       return null;
+    const exceptions = [];
+    for (const skipped of new Set(target.matches.map((m) => m.skipped).filter(Boolean))) {
+      for (const range of skipped) {
+        if (range.start >= target.end || range.end <= target.start)
+          continue;
+        if (target.matches.some((m) => m.start < range.end && range.start < m.end))
+          continue;
+        exceptions.push({ start: Math.max(target.start, range.start), end: Math.min(target.end, range.end) });
+      }
+    }
     return {
       id: typeof options.createId === "function" ? String(options.createId(index, target)) : `hit-${index + 1}`,
       segmentIndex: segment.index,
@@ -7940,6 +7984,7 @@ function buildRewriteItems(text, matches, settings, aiSettings, options = {}) {
       end: target.end,
       relativeStart: target.start - segment.start,
       text: source.slice(target.start, target.end),
+      ...exceptions.length ? { exceptions } : {},
       matches: target.matches.sort((left, right) => left.start - right.start || left.end - right.end).map((match) => copyRawOccurrence(match, target.start, source, options))
     };
   }).filter(Boolean);
@@ -7966,6 +8011,9 @@ function resolveRewriteTrackedRanges(sourceText, items, aiSettings, segments = c
       start,
       end
     });
+    for (const range of item.exceptions || []) {
+      ranges.push({ itemId, rangeType: "exception", start: start + range.start - item.start, end: start + range.end - item.start });
+    }
     for (const [occurrenceIndex, occurrence] of (item.matches || []).entries()) {
       const occurrenceStart = start + Number(occurrence?.relativeStart);
       const matchedText = String(occurrence?.matchedText || "");
@@ -8008,6 +8056,7 @@ function materializeProjectedRewriteItems(programText, items, projectedRanges) {
     }
     materialized.push({
       ...item,
+      ...item.exceptions ? { exceptions: ranges.filter((r) => r.itemId === itemId && r.rangeType === "exception") } : {},
       start: sentenceRange.start,
       end: sentenceRange.end,
       text: source.slice(sentenceRange.start, sentenceRange.end),
@@ -8654,6 +8703,194 @@ function buildAiRewriteTaskCheck(payload, options = {}) {
   return issue ? { task: null, reason: issue.reason, fallbackTask: task, fallbackCode: issue.code } : { task, reason: "" };
 }
 
+// src/aiRewrite/boundaryDialogue.js
+var directQuote = String.raw`(?:“[^“”]*”|‘[^‘’]*’|「[^「」]*」|『[^『』]*』|«[^«»]*»|‹[^‹›]*›|〝[^〝〞]*〞|＂[^＂]*＂|＇[^＇]*＇|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')`;
+var leadingQuote = new RegExp("^\\s*(" + directQuote + ")", "u");
+var trailingQuote = new RegExp("(" + directQuote + ")\\s*$", "u");
+var trailingQuoteWithStop = new RegExp("(" + directQuote + ")([\\p{L}]{0,13}[，,。！？!?]+)\\s*$", "u");
+var quoteKey = (value) => value.replace(/\s|…|\.{3,}/gu, "");
+function trimCopiedLeadingContext(source, replacement, replacements, rewritten) {
+  const prefix = rewritten.match(new RegExp("^([\\p{L}]{0,24})(" + directQuote + "(?:[和与、]" + directQuote + ")*)", "u"));
+  if (!prefix || !/[\p{L}]/u.test(rewritten.slice(prefix[0].length)))
+    return rewritten;
+  const quotes = [...prefix[2].matchAll(new RegExp(directQuote, "gu"))];
+  if (quotes.some((q) => !/^[\p{L}\p{N}]{1,12}$/u.test(q[0].slice(1, -1))))
+    return rewritten;
+  if (!prefix[1] && quotes.length < 2)
+    return rewritten;
+  const before = source.slice(0, replacement.start);
+  const anchor = before.match(new RegExp("(" + (prefix[1] ? "[\\p{L}，,]{1,26}" : "") + directQuote + "(?:[和与、]" + directQuote + ")*)\\s*$", "u"));
+  if (!anchor || anchor[1].replace(/[，,]/gu, "") !== prefix[0])
+    return rewritten;
+  const start = anchor.index;
+  if (replacements.some((other) => other !== replacement && other.start < replacement.start && other.end > start && String(other.rewritten ?? "") !== source.slice(other.start, other.end)))
+    return rewritten;
+  return rewritten.slice(prefix[0].length);
+}
+function trimSubjectAcrossSound(source, replacement, replacements, ranges, rewritten) {
+  const original = source.slice(replacement.start, replacement.end);
+  const action = original.match(/^一声([^，,。！？!?；;\r\n]{4,40})(?=[，,。！？!?；;])/u)?.[1];
+  if (!action)
+    return rewritten;
+  const position = rewritten.indexOf(action);
+  const subject = rewritten.slice(0, position);
+  if (position < 2 || !/^[\p{L}]{2,12}$/u.test(subject))
+    return rewritten;
+  const before = source.slice(0, replacement.start), quote = before.match(trailingQuote);
+  if (!quote || !/^[\p{L}]{1,8}$/u.test(quote[1].slice(1, -1)))
+    return rewritten;
+  const quoteStart = quote.index + quote[0].indexOf(quote[1]);
+  const left = before.slice(0, quoteStart).trimEnd();
+  if (!left.endsWith(subject) || !ranges.some((range) => range.start === quoteStart && range.end === quoteStart + quote[1].length))
+    return rewritten;
+  const anchorStart = left.length - subject.length;
+  if (ranges.some((range) => range.start < left.length && range.end > anchorStart) || replacements.some((other) => other !== replacement && other.start < replacement.start && other.end > anchorStart && String(other.rewritten ?? "") !== source.slice(other.start, other.end)))
+    return rewritten;
+  return rewritten.slice(position);
+}
+function trimCompletedQuotedTerm(source, replacement, replacements, ranges) {
+  const original = source.slice(replacement.start, replacement.end);
+  const rewritten = String(replacement.rewritten ?? "");
+  if (!/(?:称之为|称为|叫作|叫做)$/u.test(original))
+    return rewritten;
+  const following = source.slice(replacement.end, replacement.end + 800);
+  const term = following.match(leadingQuote);
+  if (!term || term.index !== 0 || !/^[\p{L}\p{N}]{1,12}$/u.test(term[1].slice(1, -1)))
+    return rewritten;
+  const bridge = following.slice(term[0].length).match(/^的([\p{L}]{2,12})[，,]/u);
+  if (!bridge)
+    return rewritten;
+  const speechOffset = term[0].length + bridge[0].length;
+  const speech = following.slice(speechOffset).match(leadingQuote);
+  if (!speech || !/[。！？!?]/u.test(speech[1]))
+    return rewritten;
+  const end = replacement.end + speechOffset + speech[0].length;
+  if (replacements.some((other) => other !== replacement && other.start < end && other.end > replacement.end && String(other.rewritten ?? "") !== source.slice(other.start, other.end)))
+    return rewritten;
+  const termStart = replacement.end + term[0].indexOf(term[1]);
+  const speechStart = replacement.end + speechOffset + speech[0].indexOf(speech[1]);
+  if (![[termStart, term[1]], [speechStart, speech[1]]].every(([start, quote]) => ranges.some((range) => range.start === start && range.end === start + quote.length)))
+    return rewritten;
+  const copy = rewritten.match(trailingQuote);
+  if (!copy || quoteKey(copy[1]) !== quoteKey(speech[1]))
+    return rewritten;
+  const beforeCopy = rewritten.slice(0, copy.index);
+  const noun = bridge[1];
+  const suffix = beforeCopy.match(/[，,]\s*$/u);
+  if (!suffix || !beforeCopy.slice(0, suffix.index).endsWith(noun))
+    return rewritten;
+  const kept = beforeCopy.slice(0, suffix.index - noun.length);
+  if (!/[\p{L}\p{N}]$/u.test(kept) || /[。！？!?，,；;：:<>`]/u.test(kept) || protectedRanges(kept).length || original.includes(noun))
+    return rewritten;
+  return kept;
+}
+function protectedRanges(text) {
+  const pattern = /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\r\n]*(?:`|(?=\r?\n|$))|"(?:\\[\s\S]|[^"\\])*(?:"|$)|'(?:\\[\s\S]|[^'\\])*(?:'|$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|«[^»]*(?:»|$)|‹[^›]*(?:›|$)|〝[^〞]*(?:〞|$)|＂[^＂]*(?:＂|$)|＇[^＇]*(?:＇|$)|<!--[\s\S]*?(?:-->|$)|<[^>]*>/gu;
+  return [...text.matchAll(pattern)].map((match) => ({ start: match.index, end: match.index + match[0].length }));
+}
+function trimCopiedBoundaryDialogue(sourceText, replacements) {
+  const source = String(sourceText ?? "");
+  const ranges = protectedRanges(source);
+  let removedCount = 0;
+  const repaired = replacements.map((replacement) => {
+    const original = source.slice(replacement.start, replacement.end);
+    let rewritten = String(replacement.rewritten ?? "");
+    if (!original.trim() || /[“”‘’「」『』"'`<>«»‹›〝〞＂＇]/u.test(original) || ranges.some((range) => range.start < replacement.end && replacement.start < range.end))
+      return replacement;
+    if (!rewritten.trim() && /^[，,]/u.test(original) && /[。！？!?]\s*$/u.test(original)) {
+      const before = source.slice(0, replacement.start), quote = before.match(trailingQuote);
+      if (quote) {
+        const quoteStart = quote.index + quote[0].indexOf(quote[1]);
+        const nominal = before.slice(0, quoteStart).match(/(?:^|[。！？!?\n])\s*((?:那|这)?一声[^。！？!?，,\n]{0,30}的)\s*$/u);
+        if (nominal && ranges.some((range) => range.start === quoteStart && range.end === quoteStart + quote[1].length) && !replacements.some((other) => other !== replacement && other.start < replacement.start && other.end > quoteStart && String(other.rewritten ?? "") !== source.slice(other.start, other.end)))
+          return { ...replacement, rewritten: original, strategy: "boundary-dialogue-rejected" };
+      }
+    }
+    if (/(?:名为|称之为|称为|叫作|叫做)\s*$/u.test(original)) {
+      const following = source.slice(replacement.end), quote = following.match(leadingQuote);
+      const term = quote?.[1].slice(1, -1);
+      if (term && /^[\p{L}\p{N}]{2,12}$/u.test(term) && !original.includes(term) && rewritten.includes(term) && !protectedRanges(rewritten).some((range) => rewritten.slice(range.start, range.end).includes(term))) {
+        const start = replacement.end + quote[0].indexOf(quote[1]);
+        const end = start + quote[1].length;
+        if (ranges.some((range) => range.start === start && range.end === end) && !replacements.some((other) => other !== replacement && other.start < end && other.end > replacement.end && String(other.rewritten ?? "") !== source.slice(other.start, other.end)))
+          return { ...replacement, rewritten: original, strategy: "boundary-dialogue-rejected" };
+      }
+    }
+    const leadingTrimmed = trimCopiedLeadingContext(source, replacement, replacements, rewritten);
+    const subjectTrimmed = leadingTrimmed !== rewritten ? leadingTrimmed : trimSubjectAcrossSound(source, replacement, replacements, ranges, rewritten);
+    const completed = subjectTrimmed !== rewritten ? subjectTrimmed : trimCompletedQuotedTerm(source, replacement, replacements, ranges);
+    let trimmed = completed !== rewritten;
+    if (trimmed) {
+      rewritten = completed;
+      removedCount++;
+    }
+    const neighbors = [];
+    for (const before of [true, false]) {
+      const context = before ? source.slice(0, replacement.start) : source.slice(replacement.end);
+      const neighbor = context.match(before ? trailingQuote : leadingQuote);
+      if (!neighbor || !quoteKey(neighbor[1].slice(1, -1)))
+        continue;
+      const start = (before ? 0 : replacement.end) + neighbor.index + neighbor[0].indexOf(neighbor[1]);
+      const end = start + neighbor[1].length;
+      if (!ranges.some((range) => range.start === start && range.end === end) || replacements.some((other) => other.start < end && start < other.end && String(other.rewritten ?? "") !== source.slice(other.start, other.end)))
+        continue;
+      neighbors.push(quoteKey(neighbor[1]));
+    }
+    for (const isStart of [true, false]) {
+      while (true) {
+        let copy = rewritten.match(isStart ? leadingQuote : trailingQuote);
+        if (!copy && !isStart && !/[，,。.!！?？；;：:]\s*$/u.test(original)) {
+          const punctuated = rewritten.match(trailingQuoteWithStop);
+          if (punctuated) {
+            const following = source.slice(replacement.end);
+            const anchor = following.match(leadingQuote);
+            const stop = punctuated[2];
+            const suffix = following.slice(anchor?.[0].length || 0);
+            const omittedLink = anchor && /^[\p{L}\p{N}]{1,12}$/u.test(anchor[1].slice(1, -1)) && /^[\p{L}]{1,12}[，,。！？!?]+$/u.test(stop) && !stop.startsWith("的") && suffix.startsWith("的" + stop);
+            const end = replacement.end + (anchor?.[0].length || 0) + stop.length + (omittedLink ? 1 : 0);
+            if (anchor && quoteKey(anchor[1]) === quoteKey(punctuated[1]) && (suffix.startsWith(stop) || omittedLink) && !replacements.some((other) => other !== replacement && other.start < end && other.end > replacement.end && String(other.rewritten ?? "") !== source.slice(other.start, other.end)))
+              copy = punctuated;
+          }
+        }
+        if (!copy || !neighbors.includes(quoteKey(copy[1])))
+          break;
+        const quoteStart = copy.index + copy[0].indexOf(copy[1]);
+        const quoteEnd = quoteStart + copy[1].length;
+        if (!protectedRanges(rewritten).some((range) => range.start === quoteStart && range.end === quoteEnd))
+          break;
+        let remaining = isStart ? rewritten.slice(copy[0].length) : rewritten.slice(0, copy.index);
+        if (isStart && /^\s*的/u.test(remaining))
+          break;
+        if (isStart && /^[\p{L}\p{N}]{1,12}$/u.test(copy[1].slice(1, -1))) {
+          const following = source.slice(replacement.end), anchor = following.match(leadingQuote);
+          if (anchor && quoteKey(anchor[1]) === quoteKey(copy[1]) && following.slice(anchor[0].length).startsWith("的" + remaining))
+            break;
+        }
+        if (!isStart) {
+          if (!/[:：]\s*$/u.test(original))
+            remaining = remaining.replace(/[ \t]*(?:[:：]\s*)+$/u, "");
+          const ending = original.match(/[，,。.!！?？；;：:]\s*$/u)?.[0].trim();
+          if (ending && !/[，,。.!！?？；;：:]\s*$/u.test(remaining))
+            remaining = remaining.trimEnd() + ending;
+        }
+        if (!/[\p{L}\p{N}]/u.test(remaining))
+          break;
+        rewritten = remaining;
+        removedCount++;
+        trimmed = true;
+      }
+    }
+    const interiorCopy = protectedRanges(rewritten).some((range) => {
+      const token = rewritten.slice(range.start, range.end);
+      return new RegExp("^" + directQuote + "$", "u").test(token) && neighbors.includes(quoteKey(token)) && quoteKey(source.slice(replacement.end).match(leadingQuote)?.[1] || "") === quoteKey(token) && /[，,]\s*$/u.test(rewritten.slice(0, range.start)) && /^\s*[，,]/u.test(rewritten.slice(range.end)) && /[\p{L}\p{N}]/u.test(rewritten.slice(0, range.start)) && /[\p{L}\p{N}]/u.test(rewritten.slice(range.end));
+    });
+    if (interiorCopy)
+      return { ...replacement, rewritten: original, strategy: "boundary-dialogue-rejected" };
+    return trimmed ? { ...replacement, rewritten, strategy: "boundary-dialogue-trimmed" } : replacement;
+  });
+  return { replacements: repaired, removedCount };
+}
+
 // src/aiRewrite/adjacentContinuation.js
 var view = (text) => text.replace(/[\p{P}\p{Z}\s的]/gu, "");
 var repeated = /又|再|反复|第二|第三|依次|轮流|分别|各自|接连|一遍遍/u;
@@ -9091,7 +9328,25 @@ function getGlobalPromptTemplate(aiSettings) {
   return String(aiSettings.promptTemplate || "");
 }
 function getItemRewriteInstructions(item) {
-  return [...new Set((item.matches || []).map((match) => String(match.aiPromptTemplate || "").trim()).filter(Boolean))];
+  const instructions = new Set;
+  const scoped = item.exceptions?.length || item.matches?.some((m) => m.textScope && m.textScope !== "all");
+  for (const match of item.matches || []) {
+    const prompt2 = String(match.aiPromptTemplate || "").trim();
+    if (scoped) {
+      const scope = match.textScope === "dialogue" ? "仅对白" : match.textScope === "narration" ? "仅旁白" : "全局";
+      const target = match.projectedStart === undefined ? match.matchedText : item.text.slice(match.projectedStart - item.start, match.projectedEnd - item.start);
+      instructions.add("【" + scope + "】命中" + JSON.stringify(target) + "。" + prompt2);
+    } else if (prompt2)
+      instructions.add(prompt2);
+  }
+  if (scoped) {
+    instructions.add("按各条规则的作用范围改写，原样保留未授权的旁白和对白。单引号不单独划分对白。仍返回完整目标。");
+    for (const { start, end } of item.exceptions || []) {
+      if (end > start)
+        instructions.add("逐字保留原位置的" + JSON.stringify(item.text.slice(start - item.start, end - item.start)) + "。");
+    }
+  }
+  return [...instructions];
 }
 function buildCompactPromptPayload(items) {
   const rewriteRules = {};
@@ -9610,12 +9865,12 @@ async function requestRewriteGroups(task) {
     for (const [id, text] of result)
       accepted.set(id, text);
   }
-  if (inspect) {
-    task.protectedDialogue = protectInspectionDialogue(task.snapshotText, task.scope.editable, task.items, accepted, task.semanticSources);
+  task.scopeRejections = validateRewriteScopes(task.snapshotText, task.scope, task.items, accepted, task.semanticSources);
+  if (inspect || task.scopeRejections) {
     recordAiRewriteDebug("parse-result", {
       acceptedCount: accepted.size,
-      rejectedCount: task.rejectedPatches + task.protectedDialogue,
-      protectedDialogue: task.protectedDialogue,
+      rejectedCount: task.rejectedPatches + task.scopeRejections,
+      scopeRejections: task.scopeRejections,
       skippedCount: task.skippedOversized,
       semanticCount: task.semanticSources.size
     });
@@ -9714,8 +9969,8 @@ function finish({ task, accepted, error }) {
     notices.push(task.skippedOversized + " 处超出正文或请求长度上限，已跳过");
   if (task.rejectedPatches)
     notices.push("忽略无效返回 " + task.rejectedPatches + " 处");
-  if (task.protectedDialogue)
-    notices.push("已保留含对白的原文 " + task.protectedDialogue + " 处");
+  if (task.scopeRejections)
+    notices.push("已拦截越界改写 " + task.scopeRejections + " 处");
   if (accepted)
     task.aiRun = {
       mode: task.inspected ? task.aiSettings.semanticMode : task.aiSettings.semanticRules?.length ? "skipped" : "precise",
@@ -9726,7 +9981,7 @@ function finish({ task, accepted, error }) {
     const { title, detail } = describeRewrite(task.aiRun, sources);
     notifyAiRewriteStatus(notices.length ? "warning" : "success", title, appendManualPreservedTailNotice(task, [detail, ...notices].join(" · ")));
   };
-  if (task.aiSettings.semanticRules?.length && !task.automatic && !task.items.some((item) => accepted?.has(item.id) && accepted.get(item.id) !== item.text)) {
+  if ((task.aiSettings.semanticRules?.length || task.scopeRejections && task.claimedMeta) && !task.automatic && !task.items.some((item) => accepted?.has(item.id) && accepted.get(item.id) !== item.text)) {
     if (error)
       notifyAiRewriteStatus("error", "巡检未完成", error);
     else
@@ -16487,6 +16742,8 @@ function buildRequestItem(context, itemIndex) {
         last.id = target.id;
       last.semantic = last.semantic && target.semantic;
       last.matches = [...last.matches, ...target.matches];
+      if (target.exceptions)
+        last.exceptions = [...last.exceptions || [], ...target.exceptions];
     } else {
       rewriteItems.push({ ...target, segmentIndex: segment.index, relativeStart: target.start - segment.start });
     }
@@ -16498,7 +16755,8 @@ function buildRequestItem(context, itemIndex) {
     requestSource: effectiveSource,
     xmlScopeTag: aiSettings.xmlScopeTag,
     rewriteItems,
-    ...inspection ? { semanticRules: getActiveSemanticRules(context.input.preset.semanticRules), editable: scope.editable } : {},
+    editable: scope.editable,
+    ...inspection ? { semanticRules: getActiveSemanticRules(context.input.preset.semanticRules) } : {},
     sourceSegments: scope.segments
   };
 }
@@ -16767,6 +17025,7 @@ async function executeDeepCleanAiRequests(run, { onProgress, shouldStop, signal 
           const accepted = validateAiRewriteEntries(entriesByItemIndex.get(requestItem.itemIndex) || [], itemById);
           const originalSource = String(run.contentItems?.[requestItem.itemIndex]?.originalText || "");
           const programSource = String(run.programProposedResults?.find((entry) => entry?.itemIndex === requestItem.itemIndex)?.programCandidate ?? originalSource);
+          ignoredSemanticCount += validateRewriteScopes(programSource, { editable: requestItem.editable, segments: requestItem.sourceSegments }, requestItem.rewriteItems, accepted);
           const aiCandidate = applyAcceptedItemRewrites(programSource, requestItem, accepted);
           if (aiCandidate === null) {
             failedItemIndexes.add(requestItem.itemIndex);
@@ -16796,7 +17055,7 @@ async function executeDeepCleanAiRequests(run, { onProgress, shouldStop, signal 
   }
   for (const item of inspections.values()) {
     const { itemIndex, requestSource, rewriteItems, accepted, sources, fallback } = item;
-    ignoredSemanticCount += protectInspectionDialogue(requestSource, item.editable, rewriteItems, accepted, sources);
+    ignoredSemanticCount += validateRewriteScopes(requestSource, { editable: item.editable, segments: item.sourceSegments }, rewriteItems, accepted, sources);
     const aiCandidate = applyAcceptedItemRewrites(requestSource, item, accepted, fallback);
     if (aiCandidate === null)
       failedItemIndexes.add(itemIndex);
@@ -20768,6 +21027,10 @@ function normalizeRuleShape(rule, index = 0) {
       sub.enabled = true;
     if (!["program", "ai"].includes(sub.rewriteMode))
       sub.rewriteMode = "program";
+    if ("textScope" in sub)
+      sub.textScope = normalizeTextScope(sub.textScope);
+    if ("excludes" in sub)
+      sub.excludes = normalizeExcludes(sub.excludes);
     sub.aiPromptTemplate = String(sub.aiPromptTemplate || "");
   });
 }

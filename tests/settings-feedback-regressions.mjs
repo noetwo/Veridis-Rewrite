@@ -72,6 +72,22 @@ function migrationHarness(shared = makeSettings(), modified = {}, legacy = {}) {
     return extension_settings;
 }
 
+test('3.3 预设重载保留作用范围与字面短语，不给旧规则强加配置', () => {
+    const settings = makeSettings();
+    settings.rules = rules('filters');
+    const list = settings.rules[0].subRules;
+    list.push({ ...list[0], textScope: 'dialogue', excludes: ['  alpha beta ', 'alpha beta', '', '“A，B”', 3] });
+    settings.presets.saved = buildPresetEntry(settings.rules, settings.aiRewrite);
+    migrationHarness(settings);
+    migration.migrateOldData();
+    for (const rules of [settings.rules, settings.presets.saved.rules]) {
+        const [old, current] = rules[0].subRules;
+        assert.equal(old.textScope, undefined);
+        assert.equal(current.textScope, 'dialogue');
+        assert.deepEqual(current.excludes, ['alpha beta', '“A，B”']);
+    }
+});
+
 test('new preset saves temporary rules without replacing the live working list', () => {
     const h = presetHarness();
     const liveRules = h.settings.rules, before = structuredClone(liveRules);

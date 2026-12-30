@@ -6,7 +6,7 @@ import { extensionName } from '../settings/defaults.js';
 import { getAppContext } from '../host/appContext.js';
 import { refreshDiffViewer } from '../diff/state.js';
 import { markRulesDataDirty, rulesUiState } from './state.js';
-import { buildRuleActivationConfirmMessage, getRuleActivationWarning, isRuleActivationWarningEnabled, normalizeRuleActivationSafety, parseInputToWords } from './model.js';
+import { buildRuleActivationConfirmMessage, getRuleActivationWarning, isRuleActivationWarningEnabled, normalizeRuleActivationSafety, normalizeExcludes, normalizeTextScope, parseInputToWords } from './model.js';
 import { validateRegexTargetInput } from './regex.js';
 import { buildPresetEntry, deepClone, getCurrentPresetAiRewriteSettings, getPresetAiRewriteSettings, getPresetRules } from '../presets/model.js';
 import { showRiskConfirmModal, showRiskInfoModal, showToast } from '../ui/notifications.js';
@@ -224,7 +224,7 @@ const subruleModeUIMap = {
         replacementPlaceholder: "替换后词汇（逗号/空格分隔；$& 代表命中原文，可留空）\n留空时，命中后会直接删除",
     },
     regex: {
-        hint: '适合复杂匹配和捕获组替换；每次命中会从替换项里随机选一个。',
+        hint: '按正则完整匹配判断范围和排除词。只需检查上下文时请用前后断言，捕获组用于替换。',
         targetPlaceholder: "正则匹配规则 (每行一条)\n支持裸模式 foo|bar 或 /foo|bar/gmu",
         replacementPlaceholder: "替换模板（每行一条，支持随机；可用 $&、$1、$<名称>、\\n，可留空）\n点“按行识别”后加入下方替换项",
         regexEditPlaceholder: "正在编辑替换项；可用 $&、$1、$<名称>、\\n\n点“更新替换项”保存修改",
@@ -282,13 +282,16 @@ function applySubruleModeUI(rawMode) {
 function applySubruleRewriteModeUI() {
     const rewriteMode = $('#blai-modal-sub-rewrite-mode').val() === 'ai' ? 'ai' : 'program';
     const isAiMode = rewriteMode === 'ai';
+    const scope = $('#blai-modal-sub-scope').val();
+    const scopeHint = scope === 'dialogue' ? '只改命中的对白，保留旁白。'
+        : scope === 'narration' ? '只改旁白，保留对白。' : '旁白和对白都可命中。';
+    $('#blai-modal-sub-scope-hint').text(scopeHint + '成对的双引号和直角引号内按对白处理，包括引用的词。单引号不单独划分对白。');
     $('#blai-modal-sub-rep-label').text(isAiMode ? '预览 / 失败回退替换' : '替换为');
     $('#blai-modal-sub-rewrite-hint').text(isAiMode
-        ? '生成中只做视觉预览，生成结束后把命中片段发给配置的 AI 接口局部改写。下方替换内容只用于预览和 AI 失败后的程序回退，不会发给 AI；想在回退时保留原文请填 $&。'
+        ? '生成结束后由 AI 改写。下方替换词仅用于预览和失败回退，不发送给 AI。填 $& 可在回退时保留原文。'
         : '沿用当前本地替换逻辑，生成结束后直接写入消息数据。');
     $('#blai-modal-sub-ai-prompt-field').prop('hidden', !isAiMode);
     $('#blai-modal-sub-ai-prompt').prop('disabled', !isAiMode);
-    $('#blai-modal-sub-ai-prompt-hint').text('只填写这条规则命中时的特殊处理。通用风格可在 AI 页的精准提示词或巡检补充要求里设置。');
 }
 
 function runRuleTransfer(isMove) {
@@ -555,9 +558,8 @@ export function bindRuleEvents() {
         applySubruleModeUI(String($(this).val() || 'simple'));
     });
 
-    $(document).off('change', '#blai-modal-sub-rewrite-mode').on('change', '#blai-modal-sub-rewrite-mode', function() {
-        applySubruleRewriteModeUI();
-    });
+    const rewriteOptions = '#blai-modal-sub-rewrite-mode, #blai-modal-sub-scope';
+    $(document).off('change', rewriteOptions).on('change', rewriteOptions, applySubruleRewriteModeUI);
 
     $(document).off('input', '#blai-modal-sub-target').on('input', '#blai-modal-sub-target', () => {
         if ($('#blai-modal-sub-mode').val() === 'regex') validateRegexTargetField();
@@ -623,6 +625,8 @@ export function bindRuleEvents() {
             : null;
         const subRule = {
             targets,
+            textScope: normalizeTextScope($('#blai-modal-sub-scope').val()),
+            excludes: normalizeExcludes([$('#blai-modal-sub-excludes').val()]),
             replacements,
             mode,
             rewriteMode,

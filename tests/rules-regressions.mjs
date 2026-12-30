@@ -7,6 +7,90 @@ import { collectAiMatches, compileAiMatchers } from '../src/aiRewrite/matching.j
 import { collectScopeRanges, renderPromptPure, renderMultiItemPromptPure } from '../src/aiRewrite/planning.js';
 import { setSingleRuleReplacementEditor, getSingleRuleReplacementValues, startEditingRegexReplacementInput, removeRegexReplacementInput } from '../src/rules/view.js';
 import { bindRuleEvents } from '../src/rules/events.js';
+import { zhRuntimeState } from '../src/zh/state.js';
+
+function checkPositions(source, subRules, expected, starts) {
+    const rules = [{ subRules: [...subRules, ...subRules.map(sub => ({ ...sub, rewriteMode: 'ai' }))] }];
+    const { dataProcessors, previewProcessors } = compileProcessors(rules);
+    for (const processors of [dataProcessors, previewProcessors]) {
+        assert.equal(applyScopedCompiledReplacements(source, processors), expected);
+        assert.equal(countScopedProcessorMatches(source, processors), starts.length);
+    }
+    const matches = collectAiMatches(source, { rules }, { xmlScopeTag: '' });
+    assert.deepEqual(matches.map(m => m.start), starts);
+}
+
+test('排除词按位置过滤，保留同句的其他命中、相邻词和其他子规则', () => {
+    checkPositions('下了死命令，随后死命拉门。', [{ targets: ['死命'], excludes: ['死命令'] }], '下了死命令，随后拉门。', [8]);
+    const source = '洗衣液、洗手液、血液、滤液';
+    const sub = { targets: ['液'], excludes: ['洗衣液', '洗手液', '血液'] };
+    checkPositions(source, [sub], '洗衣液、洗手液、血液、滤', [12]);
+    checkPositions(source, [{ ...sub, excludes: ['洗衣液', '血液'] }], '洗衣液、洗手、血液、滤', [6, 12]);
+    checkPositions('桌前液体，前液已干', [{ targets: ['前液'], excludes: ['液体', '已干'] }], '桌前液体，已干', [5]);
+    checkPositions('甲甲甲', [{ targets: ['甲'], excludes: ['甲甲'] }], '甲甲甲', []);
+    checkPositions('a.b axb', [{ targets: ['b'], excludes: ['a.b'] }], 'a.b ax', [6]);
+});
+
+for (const mode of ['text', 'simple', 'regex']) {
+    test(mode + ' 旁白、对白、全局同词各自命中，预览与写入一致', () => {
+        const source = '他猛地说：“别猛地拉门。”';
+        const sub = { mode, targets: ['猛地'] };
+        const narration = { ...sub, textScope: 'narration', replacements: ['低声'] };
+        const dialogue = { ...sub, textScope: 'dialogue', replacements: ['用力'] };
+        checkPositions(source, [sub], '他说：“别拉门。”', [1, 7]);
+        checkPositions(source, [narration], '他低声说：“别猛地拉门。”', [1]);
+        checkPositions(source, [dialogue], '他猛地说：“别用力拉门。”', [7]);
+        checkPositions(source, [narration, dialogue], '他低声说：“别用力拉门。”', [1, 7]);
+        checkPositions(source, [{ ...dialogue, excludes: ['别猛地'] }], source, []);
+    });
+}
+
+test('单引号不独立划分对白，外层双引号、嵌套、跨行与未闭合分别处理', () => {
+    const sub = { targets: ['甲'], textScope: 'dialogue', replacements: ['乙'] };
+    const source = "‘甲’ '甲' ＇甲＇ “甲‘甲’\n「甲」” 『甲』 \"甲\" ＂甲＂ “甲。\n甲。";
+    const expected = "‘甲’ '甲' ＇甲＇ “乙‘乙’\n「乙」” 『乙』 \"乙\" ＂乙＂ “甲。\n甲。";
+    checkPositions(source, [sub], expected, [...expected.matchAll(/乙/g)].map(m => m.index));
+});
+
+test('已保护的变量不能拆散外层对白，程序替换变长后仍按当前坐标处理', () => {
+    const settings = { scopeTags: [{ startTag: '<UpdateVariable>', endTag: '</UpdateVariable>', enabled: true }] };
+    const variable = '<UpdateVariable>“甲</UpdateVariable>';
+    const source = '甲“甲' + variable + '甲”甲';
+    const sub = { targets: ['甲'], textScope: 'dialogue', replacements: ['乙'] };
+    const rules = [{ subRules: [sub, { ...sub, rewriteMode: 'ai' }] }];
+    const { dataProcessors, previewProcessors } = compileProcessors(rules);
+    for (const processors of [dataProcessors, previewProcessors]) {
+        assert.equal(countScopedProcessorMatches(source, processors, settings), 2);
+        assert.equal(applyScopedCompiledReplacements(source, processors, settings), '甲“乙' + variable + '乙”甲');
+    }
+    const matches = collectAiMatches(source, { ...settings, rules }, { xmlScopeTag: '' });
+    assert.deepEqual(matches.map(m => m.start), [2, source.lastIndexOf('甲”')]);
+    const expand = { targets: ['甲'], replacements: ['甲甲'] };
+    const processors = compileProcessors([{ subRules: [expand, { ...sub, mode: 'regex' }] }]).dataProcessors;
+    assert.equal(applyScopedCompiledReplacements(source, processors, settings), '甲甲“乙乙' + variable + '乙乙”甲甲');
+});
+
+test('简繁兼容同时用于目标与排除词，未开启时保留字面匹配', t => {
+    const previous = zhRuntimeState.zhVariantDictionary;
+    t.after(() => { zhRuntimeState.zhVariantDictionary = previous; });
+    const charVariants = new Map([['门', ['門']], ['铃', ['鈴']]]);
+    zhRuntimeState.zhVariantDictionary = { ready: true, index: { buckets: { base: { charVariants } }, groups: {} } };
+    const sub = { targets: ['门'], excludes: ['门铃'], textScope: 'dialogue', replacements: ['窗'] };
+    const rules = [{ subRules: [sub, { ...sub, rewriteMode: 'ai' }] }];
+    const source = '门“門鈴，門”';
+    for (const useZhVariantCompat of [true, false]) {
+        const options = { useZhVariantCompat };
+        const compiled = compileProcessors(rules, options);
+        assert.equal(applyScopedCompiledReplacements(source, compiled.dataProcessors), useZhVariantCompat ? '门“門鈴，窗”' : source);
+        const matches = collectAiMatches(source, { rules }, { xmlScopeTag: '' }, options);
+        assert.deepEqual(matches.map(m => m.start), useZhVariantCompat ? [5] : []);
+    }
+});
+
+test('被排除的长词不吞掉可命中的短词或后续重叠位置', () => {
+    checkPositions('甲乙丙', [{ targets: ['甲乙'], excludes: ['乙丙'] }, { targets: ['甲'] }], '乙丙', [0]);
+    checkPositions('前甲甲甲', [{ targets: ['甲甲'], excludes: ['前甲'] }], '前甲', [2]);
+});
 
 function hostSettings(overrides = {}) {
     const settings = Object.assign(structuredClone(defaultSettings), {

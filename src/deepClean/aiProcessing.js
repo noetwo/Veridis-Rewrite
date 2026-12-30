@@ -1,6 +1,6 @@
 import { buildAiRewriteGenerateRawConfig, callTavernHelperGenerateRaw } from '../aiRewrite/generation.js';
 import { parseAiRewriteResponseObject, parseSemanticResponse, validateAiRewriteEntries } from '../aiRewrite/response.js';
-import { protectInspectionDialogue } from '../aiRewrite/semantic.js';
+import { validateRewriteScopes } from '../aiRewrite/semantic.js';
 import { hasEditableBody } from '../aiRewrite/scope.js';
 import { createDeepCleanMatcherSettings, getDeepCleanItemAiScopeSettings } from './scan.js';
 import { getPresetAiRewriteSettings } from '../presets/model.js';
@@ -198,6 +198,8 @@ export async function executeDeepCleanAiRequests(run, { onProgress, shouldStop, 
                     const programSource = String(run.programProposedResults
                         ?.find((entry) => entry?.itemIndex === requestItem.itemIndex)
                         ?.programCandidate ?? originalSource);
+                    ignoredSemanticCount += validateRewriteScopes(programSource, { editable: requestItem.editable, segments: requestItem.sourceSegments },
+                        requestItem.rewriteItems, accepted);
                     const aiCandidate = applyAcceptedItemRewrites(programSource, requestItem, accepted);
                     if (aiCandidate === null) {
                         failedItemIndexes.add(requestItem.itemIndex);
@@ -227,7 +229,8 @@ export async function executeDeepCleanAiRequests(run, { onProgress, shouldStop, 
     // All windows use the same Program coordinates. Apply once so length changes cannot shift later IDs.
     for (const item of inspections.values()) {
         const { itemIndex, requestSource, rewriteItems, accepted, sources, fallback } = item;
-        ignoredSemanticCount += protectInspectionDialogue(requestSource, item.editable, rewriteItems, accepted, sources);
+        ignoredSemanticCount += validateRewriteScopes(requestSource, { editable: item.editable, segments: item.sourceSegments },
+            rewriteItems, accepted, sources);
         const aiCandidate = applyAcceptedItemRewrites(requestSource, item, accepted, fallback);
         if (aiCandidate === null) failedItemIndexes.add(itemIndex);
         else if (aiCandidate !== requestSource) {

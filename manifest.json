@@ -1,10 +1,10 @@
 {
     "display_name": "词汇映射",
     "loading_order": 110,
-    "js": "release/3.2.3-6a6b67b8e56b/index.js",
-    "css": "release/3.2.3-6a6b67b8e56b/style.css",
+    "js": "release/3.3-12a2f09ecad2/index.js",
+    "css": "release/3.3-12a2f09ecad2/style.css",
     "author": "Veridis",
-    "version": "3.2.3",
+    "version": "3.3",
     "description": "支持精准改写、可选语义巡检、提示词对比、整条撤回与批量净化。",
-    "update_note": "3.2.3 在净化前文透视中开启「相关规则」，即可在每处 AI 改动上方查看类型和规则名。同句同时命中时并列显示常规命中和语义参与。关闭后恢复原有显示。无需重新请求 AI。更新后请刷新页面。"
+    "update_note": "3.3 子规则新增排除词和作用范围。程序替换和 AI 改写都能选择全局、仅旁白或仅对白。旧规则默认全局。单引号不单独划分对白，AI 越界改写会保留原文。更新后请刷新页面。"
 }

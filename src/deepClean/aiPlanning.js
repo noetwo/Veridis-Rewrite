@@ -61,13 +61,15 @@ function buildRequestItem(context, itemIndex) {
             if (last.semantic && !target.semantic) last.id = target.id;
             last.semantic = last.semantic && target.semantic;
             last.matches = [...last.matches, ...target.matches];
+            if (target.exceptions) last.exceptions = [...(last.exceptions || []), ...target.exceptions];
         } else {
             rewriteItems.push({ ...target, segmentIndex: segment.index, relativeStart: target.start - segment.start });
         }
     }
     if (!rewriteItems.length) return null;
     return { itemIndex, requestSource: effectiveSource, xmlScopeTag: aiSettings.xmlScopeTag, rewriteItems,
-        ...(inspection ? { semanticRules: getActiveSemanticRules(context.input.preset.semanticRules), editable: scope.editable } : {}),
+        editable: scope.editable,
+        ...(inspection ? { semanticRules: getActiveSemanticRules(context.input.preset.semanticRules) } : {}),
         sourceSegments: scope.segments };
 }
 

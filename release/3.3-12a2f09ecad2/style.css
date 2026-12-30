@@ -2788,6 +2788,21 @@
     margin-bottom: 10px !important;
 }
 
+#blai-subrule-edit-modal .blai-subrule-options {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 12px;
+}
+
+#blai-subrule-edit-modal #blai-modal-sub-excludes {
+    min-height: 72px !important;
+    margin-top: 6px;
+    padding: 10px 14px !important;
+    font-size: calc(14px * var(--blai-ui-font-scale, 1)) !important;
+    border-radius: 8px !important;
+    background: var(--bg-surface) !important;
+}
+
 #blai-subrule-edit-modal .blai-textarea {
     min-height: 92px !important;
     resize: vertical !important;
@@ -3343,6 +3358,7 @@
     min-width: 0;
     min-height: 18px;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 5px;
     overflow: hidden;

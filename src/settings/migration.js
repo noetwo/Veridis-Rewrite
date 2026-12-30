@@ -9,7 +9,7 @@ import { markRulesDataDirty } from '../rules/state.js';
 import { logger } from '../log.js';
 import { cleanupInvalidPresetBindings } from '../presets/bindings.js';
 import { deepClone, buildPresetEntry, getCurrentPresetAiRewriteSettings, getPresetAiRewriteSettings, getPresetRules, normalizeSemanticRules } from '../presets/model.js';
-import { normalizeRuleActivationSafety } from '../rules/model.js';
+import { normalizeRuleActivationSafety, normalizeExcludes, normalizeTextScope } from '../rules/model.js';
 import { mergeScopeTagsWithBuiltins, normalizeOptionalXmlTagListInput, normalizeScopeTagBuiltinDismissedList, normalizeScopeTagCollapsedGroupList, normalizeScopeTagGroupList } from '../scope/model.js';
 import { normalizeZhVariantSettings, restoreZhDictionaryPackageFromCache } from '../zh/dictionary.js';
 
@@ -225,6 +225,8 @@ function normalizeRuleShape(rule, index = 0) {
         if (!sub.mode) sub.mode = 'text';
         if (sub.enabled === undefined) sub.enabled = true;
         if (!['program', 'ai'].includes(sub.rewriteMode)) sub.rewriteMode = 'program';
+        if ('textScope' in sub) sub.textScope = normalizeTextScope(sub.textScope);
+        if ('excludes' in sub) sub.excludes = normalizeExcludes(sub.excludes);
         sub.aiPromptTemplate = String(sub.aiPromptTemplate || '');
     });
 }

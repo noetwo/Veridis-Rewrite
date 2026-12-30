@@ -7,6 +7,7 @@ import { collectMvuStatusPlaceholderRanges } from '../scope/model.js';
 import { getEditableScopeRanges } from './scopeTags.js';
 import { getZhVariantCompatOptions, isZhDictionaryReady } from '../zh/dictionary.js';
 import { compileProcessors } from './compile.js';
+import { collectDialogueRanges, createMatchFilter } from './matchScope.js';
 
 export { compileProcessors };
 
@@ -123,10 +124,7 @@ export function resolveProcessorReplacement(proc, match, args = [], options = {}
         return renderRegexReplacementTemplate(rep, matchedText, splitReplaceCallbackArgs(args));
     }
 
-    const reps = proc?.kind === 'simple'
-        ? proc.replacements
-        : proc.replacerMap.get(match) ?? proc.targetEntriesByLength.get(match.length)
-            ?.find(entry => entry.matchRegex.test(match))?.replacements;
+    const reps = proc.replacements;
     if (!reps || reps.length === 0) return '';
     const rep = pickProgramCandidate(reps, proc, match, options);
     return String(rep ?? '').replaceAll('$&', () => matchedText);
@@ -148,10 +146,40 @@ function projectTrackedRangesThroughReplacement(ranges, start, end, replacementL
     });
 }
 
-function getReplaceCallbackOffset(args = []) {
-    const hasNamedGroups = typeof args[args.length - 1] === 'object' && args[args.length - 1] !== null;
-    const offset = args[args.length - (hasNamedGroups ? 3 : 2)];
-    return Number.isInteger(offset) ? offset : -1;
+function* processorMatches(text, proc, allowed) {
+    const regex = new RegExp(proc.regex.source, proc.regex.flags);
+    let result;
+    while ((result = regex.exec(text)) !== null) {
+        const start = result.index, match = result[0];
+        if (!match) { advanceRegexLastIndex(regex, text); continue; }
+        if (proc.kind !== 'text') {
+            if (allowed(proc.filter, start, start + match.length)) {
+                const args = [...result.slice(1), start, text];
+                if (result.groups) args.push(result.groups);
+                yield { start, match, candidate: proc, args };
+            }
+            continue;
+        }
+        // A rejected longer literal must not consume a shorter valid target.
+        regex.lastIndex = start;
+        for (let length = match.length; length; length--) {
+            const word = match.slice(0, length);
+            const eligible = entry => allowed(entry.filter, start, start + length);
+            let candidate = proc.replacerMap.get(word)?.find(eligible);
+            if (!candidate) {
+                for (const entry of proc.targetEntriesByLength.get(length) || []) {
+                    if (entry.matchRegex.test(word)) candidate = entry.candidates.find(eligible);
+                    if (candidate) break;
+                }
+            }
+            if (candidate) {
+                regex.lastIndex = start + length;
+                yield { start, match: word, candidate };
+                break;
+            }
+        }
+        if (regex.lastIndex === start) advanceRegexLastIndex(regex, text);
+    }
 }
 
 export function applyCompiledReplacementsWithTrackedRanges(originalText, processors = [], ranges = [], options = {}) {
@@ -171,58 +199,68 @@ export function applyCompiledReplacementsWithTrackedRanges(originalText, process
         && range.end <= source.length);
     if (!valid) return { text: source, ranges: trackedRanges, valid: false };
 
-    (Array.isArray(processors) ? processors : []).forEach((proc) => {
-        if (!proc?.regex) return;
-        let priorReplacementDelta = 0;
-        text = text.replace(proc.regex, (match, ...args) => {
-            if (!match) return match;
-            const sourceStart = getReplaceCallbackOffset(args);
-            if (sourceStart < 0) {
-                valid = false;
-                return String(resolveProcessorReplacement(proc, match, args) ?? '');
-            }
-            const start = sourceStart + priorReplacementDelta;
-            const end = start + String(match).length;
-            if (protectedRanges.some((range) => start < range.end && range.start < end)) return match;
-            const replacement = String(resolveProcessorReplacement(proc, match, args, {
+    let quotes = options.quotes;
+    let allowed = createMatchFilter(text, null, quotes);
+    for (const proc of Array.isArray(processors) ? processors : []) {
+        if (!proc?.regex) continue;
+        let output = '', cursor = 0;
+        for (const { start: sourceStart, match, candidate, args } of processorMatches(text, proc, allowed)) {
+            const start = sourceStart + output.length - cursor;
+            const end = start + match.length;
+            if (protectedRanges.some(range => start < range.end && range.start < end)) continue;
+            const replacement = String(resolveProcessorReplacement(candidate, match, args, {
                 ...options,
                 occurrenceStart: sourceStart,
             }) ?? '');
             if (protectedRanges.length) protectedRanges = projectTrackedRangesThroughReplacement(protectedRanges, start, end, replacement.length);
+            if (quotes?.length) quotes = projectTrackedRangesThroughReplacement(quotes, start, end, replacement.length);
             if (trackedRanges.length) trackedRanges = projectTrackedRangesThroughReplacement(trackedRanges, start, end, replacement.length);
-            priorReplacementDelta += replacement.length - String(match).length;
-            return replacement;
-        });
-    });
+            output += text.slice(cursor, sourceStart) + replacement;
+            cursor = sourceStart + match.length;
+        }
+        if (cursor) {
+            text = output + text.slice(cursor);
+            allowed = createMatchFilter(text, null, quotes);
+        }
+    }
     return { text, ranges: trackedRanges, valid };
 }
 
-export function countProcessorMatches(originalText, processors = []) {
+export function countProcessorMatches(originalText, processors = [], quotes) {
     if (typeof originalText !== 'string' || !originalText) return 0;
     let hitCount = 0;
     const protectedRanges = collectMvuStatusPlaceholderRanges(originalText);
+    const allowed = createMatchFilter(originalText, null, quotes);
 
     (Array.isArray(processors) ? processors : []).forEach((processor) => {
         if (!processor?.regex) return;
-        const regex = new RegExp(processor.regex.source, processor.regex.flags);
-        let match;
-        while ((match = regex.exec(originalText)) !== null) {
-            const matchedText = String(match[0] || '');
-            if (matchedText) {
-                if (!protectedRanges.some((range) => match.index < range.end && range.start < match.index + matchedText.length)) hitCount++;
-            }
-            else advanceRegexLastIndex(regex, originalText);
+        for (const { start, match } of processorMatches(originalText, processor, allowed)) {
+            if (!protectedRanges.some(range => start < range.end && range.start < start + match.length)) hitCount++;
         }
     });
 
     return hitCount;
 }
 
+function programScopes(text, settings, processors) {
+    const editable = getEditableScopeRanges(text, settings);
+    if (editable.length < 2 || settings.scopeTagMode === 'cleanse-inside' || !processors.some(p => p.scoped)) return editable;
+    // Quotation marks can surround a protected block. Ignore its contents but keep the outer pair.
+    const quotes = collectDialogueRanges(text, { editable });
+    for (const range of editable) {
+        const local = quotes.filter(q => q.start < range.end && range.start < q.end);
+        if (local.some(q => q.start < range.start || q.end > range.end)) {
+            range.quotes = local.map(q => ({ start: q.start - range.start, end: q.end - range.start }));
+        }
+    }
+    return editable;
+}
+
 export function countScopedProcessorMatches(text, processors = [], settings = {}) {
     if (!text || !processors.length) return 0;
     let hits = 0;
-    for (const { start, end } of getEditableScopeRanges(text, settings)) {
-        hits += countProcessorMatches(text.slice(start, end), processors);
+    for (const { start, end, quotes } of programScopes(text, settings, processors)) {
+        hits += countProcessorMatches(text.slice(start, end), processors, quotes);
     }
     return hits;
 }
@@ -245,14 +283,14 @@ export function applyScopedCompiledReplacementsWithTrackedRanges(originalText, p
 
     const tracked = [];
     let cursor = 0, text = '';
-    const append = (start, end, editable) => {
+    const append = (start, end, editable, quotes) => {
         if (end <= start) return;
         const local = ranges.filter(r => r.start >= start && r.end <= end)
             .map(r => ({ ...r, start: r.start - start, end: r.end - start }));
         const segment = source.slice(start, end);
         const result = editable
             ? applyCompiledReplacementsWithTrackedRanges(segment, processors, local, {
-                ...options, scopeStart: start,
+                ...options, scopeStart: start, quotes,
                 protectedRanges: options.protectedRanges?.filter(r => r.start < end && r.end > start)
                     .map(r => ({ start: Math.max(r.start - start, 0), end: Math.min(r.end, end) - start })),
             })
@@ -261,9 +299,9 @@ export function applyScopedCompiledReplacementsWithTrackedRanges(originalText, p
         for (const range of result.ranges) tracked.push({ ...range, start: text.length + range.start, end: text.length + range.end });
         text += result.text;
     };
-    for (const { start, end } of getEditableScopeRanges(source, settings)) {
+    for (const { start, end, quotes } of programScopes(source, settings, processors)) {
         append(cursor, start, false);
-        append(start, end, true);
+        append(start, end, true, quotes);
         cursor = end;
     }
     append(cursor, source.length, false);

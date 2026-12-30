@@ -5,7 +5,7 @@
 import { extensionName } from '../settings/defaults.js';
 import { getAppContext } from '../host/appContext.js';
 import { rulesUiState, markRulesUiDirty } from './state.js';
-import { isRuleActivationWarningEnabled, parseInputToWords } from './model.js';
+import { isRuleActivationWarningEnabled, normalizeExcludes, normalizeTextScope, parseInputToWords } from './model.js';
 import { safeHtml } from '../ui/html.js';
 
 function formatReplacementCandidatePreview(value) {
@@ -29,10 +29,11 @@ function normalizeReplacementList(replacements) {
     return Array.isArray(replacements) ? replacements.map((value) => String(value ?? '')) : [];
 }
 
-function getRulePreviewTagText(mode = 'text') {
-    if (mode === 'regex') return '正则';
-    if (mode === 'simple') return '简易';
-    return '普通';
+function getRulePreviewTagText(sub) {
+    const mode = sub.mode === 'regex' ? '正则' : sub.mode === 'simple' ? '简易' : '普通';
+    const scope = sub.textScope === 'narration' ? '仅旁白' : sub.textScope === 'dialogue' ? '仅对白' : '';
+    const count = normalizeExcludes(sub.excludes).length;
+    return [mode, scope, count ? '排除 ' + count : ''].filter(Boolean).join(' · ');
 }
 
 function getRuleSourcePreviewText(sub = {}) {
@@ -68,7 +69,7 @@ function buildRuleSearchResults(keyword) {
                 ruleIndex,
                 subRuleIndex,
                 groupName: safeHtml(rule.name || `合集 ${ruleIndex + 1}`),
-                tagText: getRulePreviewTagText(mode),
+                tagText: getRulePreviewTagText(sub),
                 sourcePreview: getRuleSourcePreviewText(sub),
                 replacementPreview: formatReplacementPreview(sub.replacements || [], mode),
                 isEnabled: rule.enabled !== false && sub.enabled !== false,
@@ -405,7 +406,7 @@ export function renderTags() {
 
         const subRulesHtml = subRules.slice(0, maxPreview).map((sub) => {
             const mode = sub.mode || 'text';
-            const tagText = getRulePreviewTagText(mode);
+            const tagText = getRulePreviewTagText(sub);
             const tPreview = getRuleSourcePreviewText(sub);
             const rPreview = getRewriteMode(sub) === 'ai'
                 ? 'AI 运行时生成'
@@ -500,7 +501,7 @@ export function renderSubrulesToModal() {
         const moveUpDisabled = i === 0 ? 'disabled' : '';
         const moveDownDisabled = i === rulesUiState.currentEditingSubrules.length - 1 ? 'disabled' : '';
 
-        const badgeText = mode === 'regex' ? '正则' : mode === 'simple' ? '简易' : '普通';
+        const badgeText = getRulePreviewTagText(sub);
         const badgeHTML = `<span class="blai-mapping-badge">${badgeText}</span>`;
 
         const tPreview = getRuleSourcePreviewText(sub);
@@ -559,8 +560,8 @@ export function openSingleRuleModal(index, options = {}) {
     let rewriteMode = 'program';
     let aiPromptTemplate = '';
 
-    if (index >= 0 && rulesUiState.currentEditingSubrules[index]) {
-        const sub = rulesUiState.currentEditingSubrules[index];
+    const sub = rulesUiState.currentEditingSubrules[index];
+    if (sub) {
         mode = sub.mode || 'simple';
         tStr = (sub.targets || []).join(mode === 'text' ? ', ' : '\n');
         replacements = Array.isArray(sub.replacements) ? sub.replacements : [];
@@ -571,6 +572,8 @@ export function openSingleRuleModal(index, options = {}) {
 
     $('#blai-modal-sub-mode').val(mode).data('current-mode', mode);
     $('#blai-modal-sub-rewrite-mode').val(rewriteMode);
+    $('#blai-modal-sub-scope').val(normalizeTextScope(sub?.textScope));
+    $('#blai-modal-sub-excludes').val(normalizeExcludes(sub?.excludes).join('\n'));
     $('#blai-modal-sub-target').val(tStr);
     setSingleRuleReplacementEditor(mode, replacements);
     $('#blai-modal-sub-remark').val(remark);
@@ -578,6 +581,7 @@ export function openSingleRuleModal(index, options = {}) {
 
     $('#blai-modal-sub-mode').trigger('change');
     $('#blai-modal-sub-rewrite-mode').trigger('change');
+    $('.blai-subrule-modal-body').scrollTop(0);
     if (options.hideEditModal === true) $('#blai-rule-edit-modal').hide();
     $('#blai-subrule-edit-modal').css('display', 'flex').hide().fadeIn(150);
 }

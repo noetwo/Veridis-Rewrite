@@ -1,5 +1,15 @@
 // Rule/input semantics only; no execution or persistence.
 
+export function normalizeTextScope(value) {
+    return value === 'narration' || value === 'dialogue' ? value : 'all';
+}
+
+export function normalizeExcludes(values) {
+    if (!Array.isArray(values)) return [];
+    return [...new Set(values.filter(v => typeof v === 'string').flatMap(v => v.split(/\r?\n/))
+        .map(v => v.trim()).filter(Boolean))];
+}
+
 export function normalizeRuleActivationWarning(value = '') {
     return String(value ?? '').trim();
 }
