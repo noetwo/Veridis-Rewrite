@@ -11,6 +11,7 @@ import { normalizeOptionalXmlTagListInput, parseXmlTagListInput, resolveXmlTagNa
 import { showToast } from '../ui/notifications.js';
 import { injectDiffButtons } from '../diff/view.js';
 import { parseAiRequestOptions } from './requestOptions.js';
+import { bindSemanticSettings, updateSemanticStatus } from '../presets/semanticUi.js';
 let aiApiCheckSequence = 0;
 let aiResponsiveLayoutBinding = null;
 
@@ -262,6 +263,9 @@ export function bindAiSettingsEvents() {
         setValueIfNotFocused('#blai-ai-max-context', aiSettings.maxContextChars);
         setValueIfNotFocused('#blai-ai-prompt', aiSettings.promptTemplate || defaultAiRewriteSettings.promptTemplate);
         setValueIfNotFocused('#blai-ai-prompt-expanded', aiSettings.promptTemplate || defaultAiRewriteSettings.promptTemplate);
+        setValueIfNotFocused('#blai-ai-semantic-mode', aiSettings.semanticMode);
+        setValueIfNotFocused('#blai-ai-semantic-prompt', aiSettings.semanticPromptTemplate);
+        updateSemanticStatus(settings);
         $('#blai-ai-enabled-status').text(aiSettings.enabled === true ? 'AI 启用中' : 'AI 关闭中');
         if (aiSettings.enabled !== true) setAiApiCheckState('disabled', 'AI 改写未启用，开启后再拉取模型列表。');
         $('#blai-ai-http-warning').prop('hidden', isLocalHttpUrl(aiSettings.baseUrl));
@@ -319,6 +323,7 @@ export function bindAiSettingsEvents() {
         closeAiPromptEditor();
     };
     syncAiRewriteSettingsUI();
+    bindSemanticSettings(settings);
     resetAiApiCheckState();
     syncAiResponsiveLayout();
     if (aiResponsiveLayoutBinding) {
@@ -452,6 +457,14 @@ export function bindAiSettingsEvents() {
             ? Math.min(Math.max(Math.round(value || 0), 1), 120) * 1000
             : value;
         updateAiRewriteSetting(key, normalizedValue, { markRulesDirty: false });
+    });
+
+    $(document).off('change', '#blai-ai-semantic-mode').on('change', '#blai-ai-semantic-mode', function() {
+        updateAiRewriteSetting('semanticMode', this.value, { markRulesDirty: false });
+    });
+
+    $(document).off('input change', '#blai-ai-semantic-prompt').on('input change', '#blai-ai-semantic-prompt', function() {
+        updateAiRewriteSetting('semanticPromptTemplate', this.value, { markRulesDirty: false });
     });
 
     $(document).off('input change', '#blai-ai-prompt').on('input change', '#blai-ai-prompt', function() {

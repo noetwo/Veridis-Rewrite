@@ -346,6 +346,48 @@ try {
     assert.deepEqual(await page.locator('#blai-purifier-popup').boundingBox(),fixed);check('host chat column changes do not resize or move plugin window');
     await page.evaluate(()=>{document.getElementById('sheld').remove();});
     assert.deepEqual(await page.locator('#blai-purifier-popup').boundingBox(),fixed);check('window works without a host chat column or layout binding');
+    await page.evaluate(() => { fixture.shell.showResponsivePage('ai'); });
+    assert.equal(await page.locator('#blai-ai-semantic-mode').inputValue(), 'precise');
+    await page.locator('#blai-ai-semantic-mode').selectOption('full');
+    assert.match(await page.locator('#blai-semantic-status').textContent(), /精准/);
+    await page.locator('#blai-semantic-rules > summary').click();
+    await page.locator('#blai-semantic-examples').click();
+    assert.equal(await page.locator('#blai-semantic-list').inputValue(), 'example-memory');
+    assert.match(await page.locator('#blai-semantic-status').textContent(), /6 条/);
+    await page.locator('#blai-ai-semantic-prompt').fill('保留叙事视角');
+    for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.locator('#blai-semantic-name').fill('记忆比喻' + width);
+        await page.locator('#blai-semantic-group').fill('叙事');
+        await page.locator('#blai-semantic-instruction').fill('仅修改重复比喻');
+        await page.locator('#blai-semantic-list').selectOption('example-emotion');
+        await page.locator('#blai-semantic-list').selectOption('example-memory');
+        assert.equal(await page.locator('#blai-semantic-name').inputValue(), '记忆比喻' + width);
+        assert.equal(await page.locator('#blai-semantic-instruction').inputValue(), '仅修改重复比喻');
+        assert.equal(await page.locator('.page-panel.active').evaluate(el => el.scrollWidth - el.clientWidth), 0);
+        await page.locator('#blai-semantic-rules').scrollIntoViewIfNeeded();
+        await page.screenshot({ path: path.join(output, 'semantic-' + width + '.png') });
+        check(width + ': semantic list loads, groups, edits and retains instructions');
+    }
+    await page.locator('#blai-semantic-add').click();
+    assert.equal(await page.evaluate(() => fixture.settings.semanticRules.length), 7);
+    page.once('dialog', d => d.accept());
+    await page.locator('#blai-semantic-delete').click();
+    assert.equal(await page.evaluate(() => fixture.settings.semanticRules.length), 6);
+    await page.evaluate(() => { fixture.shell.showResponsivePage('overview'); });
+    await page.locator('#blai-preset-select').selectOption('新规则集');
+    await page.evaluate(() => { fixture.shell.showResponsivePage('ai'); });
+    const globalPrompt = await page.locator('#blai-ai-prompt').inputValue();
+    await page.locator('#blai-prompt-compare').click();
+    await page.locator('#blai-prompt-keep').click();
+    assert.equal(await page.locator('#blai-ai-prompt').inputValue(), globalPrompt);
+    await page.locator('#blai-prompt-compare').click();
+    await page.locator('#blai-prompt-use').click();
+    await page.waitForFunction(() => fixture.settings.aiRewrite.promptTemplate === '不覆盖');
+    assert.equal(await page.locator('#blai-ai-prompt').inputValue(), '不覆盖');
+    assert.equal(await page.evaluate(() => fixture.settings.aiRewrite.semanticPromptTemplate), '保留叙事视角');
+    assert.equal(await page.evaluate(() => fixture.settings.aiRewrite.temperature), 0.73);
+    check('preset comparison applies only supplied prompts and supports keeping the current version');
     assert.deepEqual(errors,[]);check('no browser JavaScript errors');
 } catch(error) { results.push({passed:false,error:error.stack}); await page.screenshot({path:path.join(output,'failure.png')});throw error; }
 finally { fs.writeFileSync(path.join(output,'results.json'),JSON.stringify({results,errors,realModelCalls:0,host:'isolated fixture; native template, CSS and modules; minimal jQuery facade'},null,2));await browser.close();server.close(); }

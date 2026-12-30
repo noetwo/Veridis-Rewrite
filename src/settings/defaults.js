@@ -296,6 +296,8 @@ export const defaultAiRewriteSettings = {
     maxContextChars: 12000,
     xmlScopeTag: "content",
     protectXmlComments: false,
+    semanticMode: 'precise',
+    semanticPromptTemplate: '',
     promptTemplate: defaultAiRewritePrompt,
     promptProtocolVersion: aiRewritePromptProtocolVersion,
     globalPromptMigrationDecisionMade: true,
@@ -323,6 +325,7 @@ export function normalizeAiSamplingSettings(value = {}) {
 
 export const defaultSettings = {
     rules: [],
+    semanticRules: [],
     presets: {},
     activePreset: "",
     defaultPreset: "",

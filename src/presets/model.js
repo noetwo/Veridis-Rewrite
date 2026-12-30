@@ -30,7 +30,8 @@ export function normalizePresetAiRewriteSettings(value) {
         maxItemsPerRequest: normalizePositiveIntegerSetting(value.maxItemsPerRequest, defaultAiRewriteSettings.maxItemsPerRequest),
         maxContextChars: clampIntegerSetting(value.maxContextChars, 1000, 60000, defaultAiRewriteSettings.maxContextChars),
         promptTemplate: migrateKnownAiRewritePrompt(value.promptTemplate) || defaultAiRewriteSettings.promptTemplate,
-        promptProtocolVersion: aiRewritePromptProtocolVersion,
+        promptProtocolVersion: Number.isSafeInteger(value.promptProtocolVersion) ? value.promptProtocolVersion : aiRewritePromptProtocolVersion,
+        ...(typeof value.semanticPromptTemplate === 'string' ? { semanticPromptTemplate: value.semanticPromptTemplate } : {}),
     };
 }
 
@@ -50,9 +51,29 @@ export function getPresetAiRewriteSettings(presetEntry) {
     return normalizePresetAiRewriteSettings(presetEntry.aiRewrite);
 }
 
-export function buildPresetEntry(rules = [], aiRewriteSettings = null) {
+export function normalizeSemanticRules(value) {
+    if (!Array.isArray(value)) return [];
+    const ids = new Set();
+    return value.filter(rule => rule && typeof rule.instruction === 'string').map(rule => {
+        let id = rule.id;
+        if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(id) || ids.has(id)) {
+            do { id = `sem-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`; } while (ids.has(id));
+        }
+        ids.add(id);
+        return {
+            id,
+            name: typeof rule.name === 'string' ? rule.name : '',
+            group: typeof rule.group === 'string' ? rule.group : '',
+            enabled: rule.enabled === undefined || rule.enabled === true,
+            instruction: rule.instruction,
+        };
+    });
+}
+
+export function buildPresetEntry(rules = [], aiRewriteSettings = null, semanticRules = []) {
     const entry = {
         rules: deepClone(Array.isArray(rules) ? rules : []),
+        semanticRules: normalizeSemanticRules(semanticRules),
     };
     const normalizedAiRewrite = normalizePresetAiRewriteSettings(aiRewriteSettings);
     if (normalizedAiRewrite) entry.aiRewrite = normalizedAiRewrite;

@@ -4,8 +4,9 @@ import { beforeEach, test } from 'node:test';
 import { initAppContext } from '../src/host/appContext.js';
 import { defaultSettings, defaultAiRewriteSettings, extensionName } from '../src/settings/defaults.js';
 import { applyPresetByName, applyCharacterPresetBinding, hasActivePresetUnsavedChanges } from '../src/presets/application.js';
-import { bindPresetEvents } from '../src/presets/events.js';
-import { buildPresetEntry } from '../src/presets/model.js';
+import { bindPresetEvents, buildPresetExportPayload } from '../src/presets/events.js';
+import { buildPresetEntry, normalizeSemanticRules } from '../src/presets/model.js';
+import { migrateOldData } from '../src/settings/migration.js';
 import { presetsRuntimeState } from '../src/presets/state.js';
 
 // Native event handlers, persistence and model functions; absent host UI is a chainable stub.
@@ -134,4 +135,64 @@ for (const active of ['旧','']) test('auto-switch keeps unsaved rules in ' + (a
     applyCharacterPresetBinding(true);
     assert.equal(settings.activePreset, active);
     assert.equal(settings.rules[0].name,'正在修改');
+});
+
+const semantic = { id: 'sem-memory', group: '比喻', name: '记忆', enabled: true, instruction: '只改收纳比喻。' };
+test('semantic presets round-trip without replacing global prompts, leaking connection settings or enabling inspection', () => {
+    const draft = presetsRuntimeState.importPresetDraft;
+    draft.rules = [];
+    draft.semanticRules = [{ ...semantic, apiKey: 'discard' }];
+    draft.aiRewrite.semanticPromptTemplate = '保留叙述视角';
+    draft.aiRewrite.semanticMode = 'full';
+    draft.aiRewrite.promptProtocolVersion = 7;
+    handlers.get('click:#blai-import-switch')();
+    assert.deepEqual(settings.aiRewrite, initialAi);
+    assert.equal(settings.aiRewrite.semanticMode, 'precise');
+    assert.deepEqual(settings.semanticRules, [semantic]);
+    assert.equal(hasActivePresetUnsavedChanges(), false);
+    settings.semanticRules[0].enabled = false;
+    assert.equal(hasActivePresetUnsavedChanges(), true);
+    assert.equal(settings.presets.导入.semanticRules[0].enabled, true);
+    handlers.get('click:#blai-preset-save')();
+    const payload = buildPresetExportPayload(settings);
+    assert.deepEqual(payload.semanticRules, [{ ...semantic, enabled: false }]);
+    assert.equal(payload.aiRewrite.promptTemplate, draft.aiRewrite.promptTemplate);
+    assert.equal(payload.aiRewrite.promptProtocolVersion, 7);
+    assert.equal(payload.aiRewrite.semanticPromptTemplate, '保留叙述视角');
+    assert.equal(payload.aiRewrite.semanticMode, undefined);
+    assert.equal(payload.aiRewrite.apiKey, undefined);
+    assert.equal(payload.aiRewrite.model, undefined);
+    settings.aiRewrite.semanticMode = 'full';
+    Object.assign(settings, JSON.parse(JSON.stringify(settings)));
+    migrateOldData();
+    assert.deepEqual(buildPresetExportPayload(settings), payload);
+    assert.equal(settings.aiRewrite.semanticMode, 'full');
+    applyPresetByName('旧', { skipRender: true });
+    assert.deepEqual(settings.semanticRules, []);
+    applyPresetByName('导入', { skipRender: true });
+    assert.deepEqual(settings.semanticRules, payload.semanticRules);
+});
+
+test('semantic-only edits block automatic binding and temporary preview never changes global prompts', () => {
+    settings.characterBindings = { 'chid:0': '新' };
+    settings.semanticRules = [{ ...semantic }];
+    applyCharacterPresetBinding(true);
+    assert.equal(settings.activePreset, '旧');
+    presetsRuntimeState.importPresetDraft.semanticRules = [{ ...semantic, name: '临时' }];
+    handlers.get('click:#blai-import-preview')();
+    assert.equal(settings.semanticRules[0].name, '临时');
+    assert.deepEqual(settings.presets.旧.semanticRules, [semantic]);
+    assert.deepEqual(settings.aiRewrite, initialAi);
+    applyCharacterPresetBinding(true);
+    assert.equal(settings.activePreset, '');
+});
+
+test('semantic IDs remain unique and stable after normalization and invalid modes fall back to precise', () => {
+    const list = normalizeSemanticRules([semantic, { ...semantic, enabled: false }, { ...semantic, id: 'bad id' }, null, {}]);
+    assert.equal(list.length, 3);
+    assert.equal(new Set(list.map(rule => rule.id)).size, 3);
+    assert.deepEqual(normalizeSemanticRules(list), list);
+    settings.aiRewrite.semanticMode = 'other';
+    migrateOldData();
+    assert.equal(settings.aiRewrite.semanticMode, 'precise');
 });

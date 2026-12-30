@@ -7,9 +7,9 @@ import { getAppContext } from '../host/appContext.js';
 import { markRulesDataDirty } from '../rules/state.js';
 import { presetsRuntimeState, markPresetsUiDirty } from './state.js';
 import { getCurrentChatCompletionPresetName, getCurrentCharacterContext } from '../host/context.js';
-import { deepClone } from './model.js';
 import { normalizeRuleActivationSafety } from '../rules/model.js';
-import { buildPresetEntry, getCurrentPresetAiRewriteSettings, normalizeImportedRulesPayload, normalizePresetAiRewriteSettings } from './model.js';
+import { buildPresetEntry, deepClone, getCurrentPresetAiRewriteSettings, getPresetAiRewriteSettings, normalizeImportedRulesPayload, normalizePresetAiRewriteSettings, normalizeSemanticRules } from './model.js';
+import { comparePresetPrompts, renderSemanticSettings } from './semanticUi.js';
 import { getPresetBindingUsage } from './bindings.js';
 import { applyCharacterPresetBinding, applyPresetByName, hasActivePresetUnsavedChanges } from './application.js';
 import { refreshCharacterBindingUI, updateToolbarUI } from './view.js';
@@ -28,19 +28,21 @@ function removeBindingEntriesForPreset(bindingMap, presetName) {
     return count;
 }
 
-function buildCurrentPresetEntry(rules) {
-    const { extension_settings } = getAppContext();
-    const settings = extension_settings[extensionName];
-    return buildPresetEntry(rules, getCurrentPresetAiRewriteSettings(settings.aiRewrite));
+function buildCurrentPresetEntry(settings, rules = settings.rules) {
+    const ai = getCurrentPresetAiRewriteSettings(settings.aiRewrite);
+    const stored = getPresetAiRewriteSettings(settings.presets[settings.activePreset]);
+    // Saving rules must not silently copy global prompts back into an imported preset.
+    if (stored) {
+        ai.promptTemplate = stored.promptTemplate;
+        ai.promptProtocolVersion = stored.promptProtocolVersion;
+        ai.semanticPromptTemplate = stored.semanticPromptTemplate;
+    }
+    return buildPresetEntry(rules, ai, settings.semanticRules);
 }
 
-function extractPresetImportAiRewriteSettings(payload) {
+function getImportField(payload, key) {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
-    const direct = normalizePresetAiRewriteSettings(payload.aiRewrite);
-    if (direct) return direct;
-    if ('__content__' in payload) return extractPresetImportAiRewriteSettings(payload.__content__);
-    if ('content' in payload) return extractPresetImportAiRewriteSettings(payload.content);
-    return null;
+    return payload[key] ?? getImportField(payload.__content__ ?? payload.content, key);
 }
 
 function normalizeImportedRuleList(rules) {
@@ -92,11 +94,11 @@ function buildPresetExportRules(rules) {
     return stripAiConnectionFields(deepClone(Array.isArray(rules) ? rules : []));
 }
 
-function buildPresetExportPayload(settings) {
+export function buildPresetExportPayload(settings) {
     return {
         type: 'veridis-rewrite-preset',
         version: 2,
-        ...buildPresetEntry(buildPresetExportRules(settings.rules), getCurrentPresetAiRewriteSettings(settings.aiRewrite)),
+        ...buildCurrentPresetEntry(settings, buildPresetExportRules(settings.rules)),
     };
 }
 
@@ -122,9 +124,10 @@ function closeImportChoiceModal() {
         .hide();
 }
 
-function openImportChoiceModal(rules, defaultName, aiRewriteSettings = null) {
+function openImportChoiceModal(rules, defaultName, payload) {
     const normalizedRules = normalizeImportedRuleList(rules);
-    if (normalizedRules.length === 0) {
+    const semanticRules = normalizeSemanticRules(getImportField(payload, 'semanticRules'));
+    if (!normalizedRules.length && !semanticRules.length) {
         alert('导入失败：未发现有效规则。');
         return;
     }
@@ -132,11 +135,12 @@ function openImportChoiceModal(rules, defaultName, aiRewriteSettings = null) {
     presetsRuntimeState.importPresetDraft = {
         rules: normalizedRules,
         defaultName: presetName,
-        aiRewrite: normalizePresetAiRewriteSettings(aiRewriteSettings),
+        semanticRules,
+        aiRewrite: normalizePresetAiRewriteSettings(getImportField(payload, 'aiRewrite')),
     };
     $('#blai-import-preset-name').val(presetName);
     const aiSummary = presetsRuntimeState.importPresetDraft.aiRewrite ? '，包含 AI 生成限制' : '';
-    $('#blai-import-choice-summary').text(`已读取 ${normalizedRules.length} 个规则分组${aiSummary}。只导入不会修改当前规则；切换使用和临时预览会替换当前规则。AI 页面的全局提示词和参数保持不变。`);
+    $('#blai-import-choice-summary').text(`已读取 ${normalizedRules.length} 个规则分组、${semanticRules.length} 条语义规则${aiSummary}。切换和临时预览会替换当前清单。仅切换时可选择使用预设提示词，AI 参数保持不变。`);
     const $modal = $('#blai-preset-import-choice-modal');
     $modal.detach().appendTo(document.body);
     $modal
@@ -180,7 +184,7 @@ function confirmUnsavedBeforeReplacingCurrentRules(actionLabel) {
     if (!active || !hasActivePresetUnsavedChanges()) return true;
     const shouldSave = confirm(`当前预设 "${active}" 有未保存的改动。\n\n点击“确定”先保存并继续${actionLabel}。\n点击“取消”将取消本次导入操作。`);
     if (!shouldSave) return false;
-    settings.presets[active] = buildCurrentPresetEntry(settings.rules || []);
+    settings.presets[active] = buildCurrentPresetEntry(settings);
     saveSettingsDebounced();
     markPresetsUiDirty(true);
     return true;
@@ -191,8 +195,9 @@ function getImportDraftRules() {
     return Array.isArray(draft?.rules) ? deepClone(draft.rules) : null;
 }
 
-function getImportDraftAiRewriteSettings() {
-    return normalizePresetAiRewriteSettings(presetsRuntimeState.importPresetDraft?.aiRewrite);
+function buildImportEntry(rules, settings) {
+    const draft = presetsRuntimeState.importPresetDraft;
+    return buildPresetEntry(rules, draft.aiRewrite || getCurrentPresetAiRewriteSettings(settings.aiRewrite), draft.semanticRules);
 }
 
 function importPresetOnly() {
@@ -203,7 +208,7 @@ function importPresetOnly() {
     const name = validateImportPresetName();
     if (!name) return;
 
-    settings.presets[name] = buildPresetEntry(rules, getImportDraftAiRewriteSettings());
+    settings.presets[name] = buildImportEntry(rules, settings);
     markPresetsUiDirty(true);
     saveSettingsDebounced();
     updateToolbarUI();
@@ -212,7 +217,7 @@ function importPresetOnly() {
 }
 
 function importPresetAndSwitch() {
-    const { extension_settings, saveSettingsDebounced } = getAppContext();
+    const { extension_settings } = getAppContext();
     const settings = extension_settings[extensionName];
     const rules = getImportDraftRules();
     if (!rules) return;
@@ -220,14 +225,11 @@ function importPresetAndSwitch() {
     if (!name) return;
     if (!confirmUnsavedBeforeReplacingCurrentRules('并切换使用导入预设')) return;
 
-    settings.presets[name] = buildPresetEntry(rules, getImportDraftAiRewriteSettings());
-    settings.activePreset = name;
-    settings.rules = deepClone(rules);
-    markRulesDataDirty({ presetsUi: true });
-    saveSettingsDebounced();
-    updateToolbarUI();
-    renderTags();
+    settings.presets[name] = buildImportEntry(rules, settings);
+    markPresetsUiDirty(true);
+    applyPresetByName(name);
     closeImportChoiceModal();
+    comparePresetPrompts(settings);
     showToast(`已导入并切换：${name}`);
 }
 
@@ -240,7 +242,9 @@ function importPresetAsTemporaryPreview() {
     if (!confirmUnsavedBeforeReplacingCurrentRules('并进入临时预览')) return;
 
     settings.rules = rules;
+    settings.semanticRules = normalizeSemanticRules(presetsRuntimeState.importPresetDraft.semanticRules);
     settings.activePreset = '';
+    renderSemanticSettings(settings);
     markRulesDataDirty();
     saveSettingsDebounced();
     updateToolbarUI();
@@ -264,12 +268,13 @@ export function bindPresetEvents() {
 
         if (oldPreset && newPreset !== oldPreset && hasActivePresetUnsavedChanges()) {
             if (confirm(`预设 "${oldPreset}" 有未保存的规则改动，是否在切换前保存？\n点击【确定】保存，点击【取消】放弃改动。`)) {
-                settings.presets[oldPreset] = buildCurrentPresetEntry(settings.rules);
+                settings.presets[oldPreset] = buildCurrentPresetEntry(settings);
                 saveSettingsDebounced();
             }
         }
 
         applyPresetByName(newPreset, { skipRender: true });
+        if (oldPreset !== newPreset) comparePresetPrompts(settings);
         $('#blai-preset-select, #blai-tools-preset-select').val(newPreset);
         renderTags();
         refreshCharacterBindingUI();
@@ -384,6 +389,7 @@ export function bindPresetEvents() {
             if (settings.chatCompletionPresetBindings[name] === oldName) settings.chatCompletionPresetBindings[name] = newName;
         });
         settings.activePreset = newName;
+        renderSemanticSettings(settings);
         markPresetsUiDirty(true);
         saveSettingsDebounced();
         updateToolbarUI();
@@ -405,6 +411,8 @@ export function bindPresetEvents() {
             });
             settings.activePreset = '';
             settings.rules = [];
+            settings.semanticRules = [];
+            renderSemanticSettings(settings);
             markRulesDataDirty({ presetsUi: true });
             saveSettingsDebounced();
             renderTags();
@@ -421,9 +429,11 @@ export function bindPresetEvents() {
         if (settings.activePreset && hasActivePresetUnsavedChanges()
             && !confirm('当前存档有未保存的修改，新建空白存档会放弃这些修改。确定继续吗？')) return;
         const rules = settings.activePreset ? [] : settings.rules;
-        settings.presets[name] = buildCurrentPresetEntry(rules);
+        if (settings.activePreset) settings.semanticRules = [];
+        settings.presets[name] = buildPresetEntry(rules, getCurrentPresetAiRewriteSettings(settings.aiRewrite), settings.semanticRules);
         settings.activePreset = name;
         settings.rules = rules;
+        renderSemanticSettings(settings);
         markRulesDataDirty({ presetsUi: true });
         saveSettingsDebounced();
         updateToolbarUI();
@@ -434,7 +444,8 @@ export function bindPresetEvents() {
     $(document).off('click', '#blai-preset-save').on('click', '#blai-preset-save', function() {
         const settings = extension_settings[extensionName];
         if (!settings.activePreset) { showToast('当前为临时规则，请点击“新建”保存为新存档。'); return; }
-        settings.presets[settings.activePreset] = buildCurrentPresetEntry(settings.rules);
+        settings.presets[settings.activePreset] = buildCurrentPresetEntry(settings);
+        renderSemanticSettings(settings);
         saveSettingsDebounced();
         showToast('保存成功');
     });
@@ -480,11 +491,9 @@ export function bindPresetEvents() {
                     const importedPayload = JSON.parse(event.target.result);
                     const importedRules = normalizeImportedRulesPayload(importedPayload);
                     if (!Array.isArray(importedRules)) throw new Error('格式非数组');
-                    const importedAiRewriteSettings = extractPresetImportAiRewriteSettings(importedPayload);
-
                     const defaultName = file.name.replace(/\.json$/i, '');
                     if (!confirmBeforeImportChoiceIfUnsaved()) return;
-                    openImportChoiceModal(importedRules, defaultName, importedAiRewriteSettings);
+                    openImportChoiceModal(importedRules, defaultName, importedPayload);
                 } catch (err) {
                     alert('导入失败：检查文件是否为合法规则数组。');
                 } finally {

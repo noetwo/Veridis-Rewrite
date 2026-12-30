@@ -8,7 +8,7 @@ import { aiRewritePromptProtocolVersion, applyGemini31TemperatureMigration, defa
 import { markRulesDataDirty } from '../rules/state.js';
 import { logger } from '../log.js';
 import { cleanupInvalidPresetBindings } from '../presets/bindings.js';
-import { deepClone, buildPresetEntry, getCurrentPresetAiRewriteSettings, getPresetAiRewriteSettings, getPresetRules } from '../presets/model.js';
+import { deepClone, buildPresetEntry, getCurrentPresetAiRewriteSettings, getPresetAiRewriteSettings, getPresetRules, normalizeSemanticRules } from '../presets/model.js';
 import { normalizeRuleActivationSafety } from '../rules/model.js';
 import { mergeScopeTagsWithBuiltins, normalizeOptionalXmlTagListInput, normalizeScopeTagBuiltinDismissedList, normalizeScopeTagCollapsedGroupList, normalizeScopeTagGroupList } from '../scope/model.js';
 import { normalizeZhVariantSettings, restoreZhDictionaryPackageFromCache } from '../zh/dictionary.js';
@@ -38,6 +38,8 @@ function normalizeAiRewriteSettings(settings) {
     next.additionalParameters = String(next.additionalParameters || '');
     next.streamingEnabled = next.streamingEnabled === true;
     next.autoTriggerEnabled = next.autoTriggerEnabled === true;
+    if (!['hybrid', 'full'].includes(next.semanticMode)) next.semanticMode = 'precise';
+    if (typeof next.semanticPromptTemplate !== 'string') next.semanticPromptTemplate = '';
     next.enabledDefaultApplied = next.enabledDefaultApplied === true;
     delete next.streamingRoughPreview;
     next.baseUrl = String(next.baseUrl || '').trim();
@@ -86,7 +88,7 @@ function hasConfiguredAiRewrite(settings) {
 
 function isSettingsEffectivelyEmpty(settings) {
     if (!settings || typeof settings !== 'object') return true;
-    const hasRules = Array.isArray(settings.rules) && settings.rules.length > 0;
+    const hasRules = settings.semanticRules?.length || (Array.isArray(settings.rules) && settings.rules.length > 0);
     const hasBannedWords = Array.isArray(settings.bannedWords) && settings.bannedWords.length > 0;
     const hasPresets = settings.presets && typeof settings.presets === 'object' && Object.keys(settings.presets).length > 0;
     return !hasRules && !hasBannedWords && !hasPresets && !settings.activePreset && !hasConfiguredAiRewrite(settings);
@@ -160,6 +162,7 @@ export function ensureSettingsShape() {
     const settings = extension_settings[extensionName];
     if (!settings) return;
     if (!settings.rules) settings.rules = [];
+    settings.semanticRules = normalizeSemanticRules(settings.semanticRules);
     if (!settings.presets) settings.presets = {};
     if (settings.activePreset === undefined) settings.activePreset = "";
     if (settings.defaultPreset === undefined) settings.defaultPreset = "";
@@ -239,19 +242,11 @@ function normalizePresetEntriesShape(settings) {
     Object.keys(settings.presets).forEach((name) => {
         const presetEntry = settings.presets[name];
         const rules = getPresetRules(presetEntry);
-        const currentAiRewrite = presetEntry?.aiRewrite;
-        const migratedAiRewrite = currentAiRewrite && typeof currentAiRewrite === 'object'
-            ? {
-                ...currentAiRewrite,
-                promptTemplate: migrateKnownAiRewritePrompt(currentAiRewrite.promptTemplate) || defaultAiRewriteSettings.promptTemplate,
-                promptProtocolVersion: aiRewritePromptProtocolVersion,
-            }
-            : currentAiRewrite;
         normalizeRulesListShape(rules);
         settings.presets[name] = buildPresetEntry(
             rules,
-            getPresetAiRewriteSettings({ ...presetEntry, aiRewrite: migratedAiRewrite })
-                || getCurrentPresetAiRewriteSettings(settings.aiRewrite)
+            getPresetAiRewriteSettings(presetEntry) || getCurrentPresetAiRewriteSettings(settings.aiRewrite),
+            presetEntry?.semanticRules,
         );
     });
 }
@@ -276,11 +271,11 @@ export function migrateOldData() {
         ensureSettingsShape();
         normalizePresetEntriesShape(settings);
 
-        if (settings.rules && settings.rules.length > 0) {
+        if (settings.rules?.length || settings.semanticRules.length) {
             normalizeRulesListShape(settings.rules);
 
             if (Object.keys(settings.presets).length === 0) {
-                settings.presets["默认存档"] = buildPresetEntry(settings.rules, getCurrentPresetAiRewriteSettings(settings.aiRewrite));
+                settings.presets["默认存档"] = buildPresetEntry(settings.rules, getCurrentPresetAiRewriteSettings(settings.aiRewrite), settings.semanticRules);
                 settings.activePreset = "默认存档";
             }
         }
