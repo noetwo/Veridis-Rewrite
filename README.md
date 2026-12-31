@@ -4,7 +4,7 @@ SillyTavern（酒馆）的文本净化与 AI 局部改写扩展。用规则自�
 
 > **原作者：The-Veridis-Lion**
 >
-> 本项目修改自 Veridis Rewrite（[GitHub](https://github.com/The-Veridis-Lion/Veridis-Rewrite) / [Discord](https://discord.com/channels/1134557553011998840/1488671923776000020)），从 2.0 起独立维护，不代表原作者。
+> 本项目是 Veridis Rewrite（[GitHub](https://github.com/The-Veridis-Lion/Veridis-Rewrite) / [Discord](https://discord.com/channels/1134557553011998840/1488671923776000020)）的个人修改版，不代表原作者。
 >
 > 仅限非商业使用，修改或再发布前请先读[许可与版权](#许可与版权)。
 
