@@ -326,6 +326,7 @@ var defaultSettings = {
   scopeTagMode: "protect",
   enableVisualDiff: true,
   diffViewMode: "snippet",
+  diffRelatedRuleMode: false,
   diffButtonInExtraMenu: false,
   showBottomDiffButton: true,
   diffTrackedMessageLimit: defaultTrackedDiffMessages,
@@ -6133,8 +6134,7 @@ function restoreMessageDiffResult(msg) {
 var diffRuntimeState = {
   currentMessage: null,
   diffModalRefresh: null,
-  diffModalClose: null,
-  diffRelatedRuleMode: false
+  diffModalClose: null
 };
 function getCurrentDiffIndex() {
   if (!diffRuntimeState.currentMessage)
@@ -6155,7 +6155,6 @@ function refreshDiffViewer(index) {
 function resetDiffRuntimeState() {
   diffRuntimeState.diffModalClose?.();
   diffRuntimeState.currentMessage = null;
-  diffRuntimeState.diffRelatedRuleMode = false;
 }
 function getDiffComparisonForMessage(index, section) {
   const msg = getAppContext().chat?.[index];
@@ -12453,8 +12452,8 @@ function bindDiffEvents() {
     if (clearSelection)
       $("#blai-diff-modal-content .blai-diff-change-selected").removeClass("blai-diff-change-selected");
   };
-  const syncDiffRelatedModeState = () => {
-    const enabled = diffRuntimeState.diffRelatedRuleMode === true;
+  const syncDiffRelatedModeState = (settings) => {
+    const enabled = settings.diffRelatedRuleMode === true;
     $("#blai-diff-modal").toggleClass("blai-diff-related-mode", enabled);
     $("#blai-diff-related-mode-icon").attr("class", enabled ? "fa-solid fa-crosshairs blai-related-active-icon" : "fa-solid fa-crosshairs");
     $("#blai-diff-related-mode-text").text(enabled ? "相关规则：开启" : "相关规则：关闭");
@@ -12609,7 +12608,7 @@ function bindDiffEvents() {
   const syncDiffPreferenceMenuState = () => {
     const settings = extension_settings[extensionName];
     syncDiffLimitControlState();
-    syncDiffRelatedModeState();
+    syncDiffRelatedModeState(settings);
     syncDiffPositionMenuState(settings);
     syncDiffBottomMenuState(settings);
   };
@@ -12667,8 +12666,6 @@ function bindDiffEvents() {
     cancelComparison();
     closeDiffActionsMenu();
     closeDiffRelatedModal();
-    diffRuntimeState.diffRelatedRuleMode = false;
-    syncDiffRelatedModeState();
     $("#blai-diff-modal").hide();
     diffRuntimeState.currentMessage = null;
   };
@@ -12790,8 +12787,10 @@ function bindDiffEvents() {
   $(document).off("click", "#blai-diff-related-mode-toggle").on("click", "#blai-diff-related-mode-toggle", function(e) {
     e.preventDefault();
     e.stopPropagation();
-    diffRuntimeState.diffRelatedRuleMode = diffRuntimeState.diffRelatedRuleMode !== true;
-    syncDiffRelatedModeState();
+    const settings = extension_settings[extensionName];
+    settings.diffRelatedRuleMode = settings.diffRelatedRuleMode !== true;
+    saveSettingsDebounced();
+    syncDiffRelatedModeState(settings);
     closeDiffActionsMenu();
   });
   $(document).off("input", "#blai-diff-limit-input").on("input", "#blai-diff-limit-input", function() {
@@ -12817,7 +12816,7 @@ function bindDiffEvents() {
     this.click();
   });
   $(document).off("click", changeSelector).on("click", changeSelector, function(e) {
-    if (diffRuntimeState.diffRelatedRuleMode !== true) {
+    if (extension_settings[extensionName].diffRelatedRuleMode !== true) {
       e.preventDefault();
       e.stopPropagation();
       const change = buildDiffChangeFromElement(this);
@@ -20962,6 +20961,7 @@ function ensureSettingsShape() {
   settings.enableVisualDiff = settings.enableVisualDiff !== false;
   if (!["snippet", "full"].includes(settings.diffViewMode))
     settings.diffViewMode = "snippet";
+  settings.diffRelatedRuleMode = settings.diffRelatedRuleMode === true;
   if (settings.diffButtonInExtraMenu === undefined)
     settings.diffButtonInExtraMenu = false;
   if (settings.showBottomDiffButton === undefined)

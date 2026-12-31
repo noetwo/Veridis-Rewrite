@@ -7,7 +7,6 @@ export const diffRuntimeState = {
     currentMessage: null,
     diffModalRefresh: null,
     diffModalClose: null,
-    diffRelatedRuleMode: false,
 };
 
 export function getCurrentDiffIndex() {
@@ -28,7 +27,6 @@ export function refreshDiffViewer(index) {
 export function resetDiffRuntimeState() {
     diffRuntimeState.diffModalClose?.();
     diffRuntimeState.currentMessage = null;
-    diffRuntimeState.diffRelatedRuleMode = false;
 }
 
 export function getDiffComparisonForMessage(index, section) {

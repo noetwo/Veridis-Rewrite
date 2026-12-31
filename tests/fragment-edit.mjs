@@ -189,7 +189,6 @@ test('ambiguous fragment modal explains the refusal and offers whole-message rev
     };
     bindDiffEvents();
     diffRuntimeState.currentMessage = h.msg;
-    diffRuntimeState.diffRelatedRuleMode = false;
     const selector = '#blai-diff-modal-content del.blai-diff-change, #blai-diff-modal-content ins.blai-diff-change';
     handlers.get(`click:${selector}`).call(h.nodes[0], { preventDefault() {}, stopPropagation() {} });
     assert.match(html.get('#blai-diff-related-body'), /该片段紧挨隐藏内容，无法确定恢复位置/);

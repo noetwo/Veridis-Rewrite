@@ -169,10 +169,21 @@ try{
   await warm.locator('#blai-diff-menu-toggle').click();
   await warm.locator('#blai-diff-related-mode-toggle').click();
  };
+ const reopenDiff=async enabled=>{
+  await warm.locator('#blai-diff-modal-close').click();
+  await warm.locator('#chat .blai-diff-btn-top').click();
+  await summary.waitFor();
+  assert.equal(await warm.locator('#blai-diff-related-mode-toggle').getAttribute('aria-pressed'),String(enabled));
+  assert.equal(await headings.count(),enabled?3:0);
+ };
  assert.equal(await headings.count(),0);
+ const beforeToggle=await warm.evaluate(()=>({...counts}));
  await toggleRules();
  assert.deepEqual(await headings.allTextContents(),['常规命中速度修饰','语义补改记忆收纳','语义补改记忆收纳']);
+ await reopenDiff(true);
  await toggleRules();
+ await reopenDiff(false);
+ assert.deepEqual(await warm.evaluate(()=>[counts.settingsSaves,counts.chatSaves]),[beforeToggle.settingsSaves+2,beforeToggle.chatSaves]);
  assert.equal(await headings.count(),0);
  assert.equal(await content.locator('del[data-blai-source="2"]').innerText(),'多余旁白。');
  await content.locator('[data-blai-source="0"]').first().click();
@@ -182,6 +193,7 @@ try{
  await warm.locator('#blai-diff-mode-toggle').click();
  await content.locator('.blai-diff-full-text').waitFor();
  await toggleRules();
+ await reopenDiff(true);
  assert.equal(await headings.count(),3);
  await content.locator('[data-blai-source="1"]').first().press('Enter');
  assert.match(await warm.locator('#blai-diff-related-body').innerText(),/语义补改 · 记忆收纳/);

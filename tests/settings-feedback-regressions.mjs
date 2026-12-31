@@ -72,6 +72,16 @@ function migrationHarness(shared = makeSettings(), modified = {}, legacy = {}) {
     return extension_settings;
 }
 
+test('相关规则默认关闭，重载设置后保留用户的选择', () => {
+    assert.equal(migration.createDefaultSettings().diffRelatedRuleMode, false);
+    for (const saved of [undefined, true, false, 'false']) {
+        const settings = JSON.parse(JSON.stringify({ ...makeSettings(), diffRelatedRuleMode: saved }));
+        migrationHarness(settings);
+        migration.ensureSettingsShape();
+        assert.equal(settings.diffRelatedRuleMode, saved === true);
+    }
+});
+
 test('3.3 预设重载保留作用范围与字面短语，不给旧规则强加配置', () => {
     const settings = makeSettings();
     settings.rules = rules('filters');

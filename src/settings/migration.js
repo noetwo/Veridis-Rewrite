@@ -175,6 +175,7 @@ export function ensureSettingsShape() {
     if (!['protect', 'cleanse-inside'].includes(settings.scopeTagMode)) settings.scopeTagMode = 'protect';
     settings.enableVisualDiff = settings.enableVisualDiff !== false;
     if (!['snippet', 'full'].includes(settings.diffViewMode)) settings.diffViewMode = 'snippet';
+    settings.diffRelatedRuleMode = settings.diffRelatedRuleMode === true;
     if (settings.diffButtonInExtraMenu === undefined) settings.diffButtonInExtraMenu = false;
     if (settings.showBottomDiffButton === undefined) settings.showBottomDiffButton = true;
     settings.diffTrackedMessageLimit = normalizeDiffTrackedMessageLimit(settings.diffTrackedMessageLimit);

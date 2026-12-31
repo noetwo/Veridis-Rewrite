@@ -1,5 +1,7 @@
 # 回归验证
 
+3.3.1 的 `settings-feedback-regressions.mjs` 检查「相关规则」的默认值和保存后的重载。`npm run test:startup` 从 3.3 升级，验证片段和全文下重开透视仍保留选择，切换开关只保存设置，不写聊天或追加 AI 请求。
+
 3.3 的 `rules-regressions.mjs` 覆盖同词分范围、重叠排除、引号、受保护变量和简繁兼容。`rewrite-v3.mjs` 检查三种模式的触发、越界拦截和回退。`deep-clean-regressions.mjs` 验证程序替换改变长度后的对白和排除词坐标。`npm run test:startup` 从 3.2.3 升级到当前构建，验证子规则编辑、搜索直编、导入导出、复制与预设切换。
 
 3.2.3 的 `edited-body.mjs` 覆盖片段与全文中的逐句规则名、同句多次修改、混合来源、删句、名称转义和失效记录。`npm run test:startup` 从上一版加载缓存后切换到当前构建，验证「相关规则」开关、编辑、撤回与恢复，并核对模拟模型调用次数。

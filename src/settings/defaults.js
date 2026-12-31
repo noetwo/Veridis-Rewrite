@@ -338,6 +338,7 @@ export const defaultSettings = {
     scopeTagMode: "protect",
     enableVisualDiff: true,
     diffViewMode: "snippet",
+    diffRelatedRuleMode: false,
     diffButtonInExtraMenu: false,
     showBottomDiffButton: true,
     diffTrackedMessageLimit: defaultTrackedDiffMessages,
