@@ -1,6 +1,8 @@
 # 更新记录
 
-词汇映射是 Veridis Rewrite 的个人修改版，版本号从 2.0 重新开始计。原项目的更新记录附在[后半部分](#原项目-veridis-rewrite)，两边的 3.0、3.3 不是同一个版本。
+词汇映射是 Veridis Rewrite 的个人修改版，和原项目分开发布，版本号各自计算。两边号码相同，也不是同一个版本。
+
+原项目仍在更新，它之后的改动不会自动同步到这里。[后半部分](#原项目-veridis-rewrite)只收录分出修改版之前的原项目记录，原项目的最新更新请看[原项目仓库](https://github.com/The-Veridis-Lion/Veridis-Rewrite)。
 
 切换到旧版本的方法见 [README](README.md#切换到旧版本)。
 
@@ -106,7 +108,7 @@
 
 ## 原项目 Veridis Rewrite
 
-以下更新记录来自原项目 [Veridis Rewrite](https://github.com/The-Veridis-Lion/Veridis-Rewrite)，作者 **The-Veridis-Lion**。其中的在线更新、匿名反馈等功能已在词汇映射 2.0 中移除。
+以下是分出修改版之前的原项目更新记录，作者 **The-Veridis-Lion**。之后的更新请看[原项目仓库](https://github.com/The-Veridis-Lion/Veridis-Rewrite)。词汇映射已移除其中的在线更新和匿名反馈。
 
 ### 原项目 3.5
 

@@ -4,7 +4,7 @@ SillyTavern（酒馆）的文本净化与 AI 局部改写扩展。用规则自�
 
 > **原作者：The-Veridis-Lion**
 >
-> 本项目是 Veridis Rewrite（[GitHub](https://github.com/The-Veridis-Lion/Veridis-Rewrite) / [Discord](https://discord.com/channels/1134557553011998840/1488671923776000020)）的个人修改版，不代表原作者。
+> 本项目是 Veridis Rewrite（[GitHub](https://github.com/The-Veridis-Lion/Veridis-Rewrite) / [Discord](https://discord.com/channels/1134557553011998840/1488671923776000020)）的个人修改版，不代表原作者。原项目仍在更新，两边分开发布，版本号各自计算，原项目之后的改动不会自动同步到这里。
 >
 > 仅限非商业使用，修改或再发布前请先读[许可与版权](#许可与版权)。
 
@@ -32,7 +32,7 @@ SillyTavern（酒馆）的文本净化与 AI 局部改写扩展。用规则自�
 2. 刷新页面，在输入框旁的魔杖菜单里点「词汇映射」打开工作台。首次打开会显示操作导览，之后点顶部的「界面导览」可以重看。
 3. 要用 AI 改写，还需安装并启用[酒馆助手（JS-Slash-Runner）](https://github.com/N0VI028/JS-Slash-Runner)。只用程序替换不需要。
 
-**装过原版 Veridis Rewrite**　两者共用同一份设置，原有规则和预设可以直接使用。请只保留一个，旧版备份放到酒馆扩展目录之外。
+**装过原版 Veridis Rewrite**　两者读写同一份设置。原项目后来的版本可能改过设置格式，换用前请先导出预设。请只保留一个，旧版备份放到酒馆扩展目录之外。
 
 **更新**　先保存正在编辑的规则，关掉多余的酒馆标签页，在扩展管理里更新后刷新页面。
 
